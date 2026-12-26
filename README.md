@@ -1,3 +1,11 @@
+Majic Komi is a fork of Komi store with 2 changes
+
+1. apps that are already installed on your phone REGARDLESS of source of where they were installed from will show that they are installed and if there is an update, whereas on the native app, if you did not install from Komi you would have to scan the phone and link the repo. 
+
+2. the native komi had a search bug where some apps were being found that could be found on GitHub.
+this app fixes that 🙂
+
+
 <div align="center">
   <br/>
   <img src="media-resources/app_icon.png" width="200" alt="Komi Store app icon" />
