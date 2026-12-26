@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -1373,37 +1374,83 @@ class DetailsViewModel(
             }
         }
 
+    private enum class ProbeOutcome {
+        Recognized,
+        NotMatching,
+        Transient,
+    }
+
     @OptIn(ExperimentalTime::class)
     private fun maybeRecognizeExternalInstall(repo: GithubRepoSummary) {
         if (platform != Platform.ANDROID || sourceHostParam != null) return
         if (!packageMonitor.canEnumerateInstalledPackages()) return
-        val releases = _state.value.allReleases
-        val release =
-            releases.firstOrNull { r ->
-                !r.isEffectivelyPreRelease() && r.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
-            } ?: releases.firstOrNull { r ->
-                r.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
-            } ?: return
-        val (installable, primary) = recomputeAssetsForRelease(release, null, null)
-        val asset = primary?.takeIf { it.name.endsWith(".apk", ignoreCase = true) } ?: return
-        val probeKey = "${repo.id}:${asset.id}"
+        val orderedReleases =
+            _state.value.allReleases
+                .withIndex()
+                .sortedWith(
+                    compareBy<IndexedValue<GithubRelease>> { if (it.value.isEffectivelyPreRelease()) 1 else 0 }
+                        .thenBy { it.index },
+                ).map { it.value }
+                .map { release -> release to release.assets.filter { it.name.endsWith(".apk", ignoreCase = true) } }
+                .filter { (_, apkAssets) -> apkAssets.isNotEmpty() }
+                .take(MAX_PROBE_RELEASES)
+        if (orderedReleases.isEmpty()) return
+        val probeKey = "${repo.id}:${orderedReleases.first().first.tagName}"
         val now = System.now().toEpochMilliseconds()
         val probedAt = probeTimestamps[probeKey]
         if (probedAt != null && now - probedAt < PROBE_CACHE_TTL_MS) return
         if (!probesInFlight.add(probeKey)) return
-        probeTimestamps[probeKey] = now
-        if (probeTimestamps.size > PROBE_CACHE_LIMIT) {
-            probeTimestamps.entries.removeAll { now - it.value > PROBE_CACHE_TTL_MS }
-        }
         viewModelScope.launch {
+            var outcome = ProbeOutcome.Transient
             try {
-                recognizeExternalInstall(repo, release, installable, asset)
+                rounds@ for (round in 0 until MAX_PROBE_ROUNDS) {
+                    outcome = ProbeOutcome.Transient
+                    probe@ for ((release, apkAssets) in orderedReleases) {
+                        val (installable, primary) = recomputeAssetsForRelease(release, null, null)
+                        val assetsToTry =
+                            buildList {
+                                if (primary != null && primary.name.endsWith(".apk", ignoreCase = true) &&
+                                    apkAssets.any { it.id == primary.id }
+                                ) {
+                                    add(primary)
+                                }
+                                addAll(apkAssets.filter { it.id != primary?.id })
+                            }.distinctBy { it.id }
+                                .take(MAX_PROBE_ASSETS)
+                        for (asset in assetsToTry) {
+                            val result = recognizeExternalInstall(repo, release, installable, asset)
+                            outcome = result
+                            when (result) {
+                                ProbeOutcome.Recognized,
+                                ProbeOutcome.Transient,
+                                -> break@probe
+
+                                ProbeOutcome.NotMatching -> Unit
+                            }
+                        }
+                        outcome = ProbeOutcome.NotMatching
+                    }
+                    if (outcome != ProbeOutcome.Transient) break@rounds
+                    if (round < MAX_PROBE_ROUNDS - 1) {
+                        delay(PROBE_RETRY_DELAY_MS * (round + 1))
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                outcome = ProbeOutcome.Transient
                 logger.warn("External install probe failed for ${repo.fullName}: ${t.message}")
             } finally {
                 probesInFlight.remove(probeKey)
+                val finishedAt = System.now().toEpochMilliseconds()
+                if (outcome == ProbeOutcome.Transient) {
+                    probeTimestamps.remove(probeKey)
+                } else {
+                    probeTimestamps[probeKey] = finishedAt
+                    if (probeTimestamps.size > PROBE_CACHE_LIMIT) {
+                        probeTimestamps.entries.removeAll { finishedAt - it.value > PROBE_CACHE_TTL_MS }
+                    }
+                }
             }
         }
     }
@@ -1413,9 +1460,9 @@ class DetailsViewModel(
         release: GithubRelease,
         installable: List<GithubAsset>,
         asset: GithubAsset,
-    ) {
-        if (installedAppsRepository.getAppByRepoId(repo.id) != null) return
-        if (asset.size <= 0L || asset.size > MAX_PROBE_ASSET_BYTES) return
+    ): ProbeOutcome {
+        if (installedAppsRepository.getAppByRepoId(repo.id) != null) return ProbeOutcome.NotMatching
+        if (asset.size <= 0L || asset.size > MAX_PROBE_ASSET_BYTES) return ProbeOutcome.NotMatching
         val fileName = "komi-probe-${asset.id}.apk"
         val path =
             try {
@@ -1435,7 +1482,7 @@ class DetailsViewModel(
                 throw e
             } catch (_: Throwable) {
             }
-            return
+            return ProbeOutcome.Transient
         }
         val inspection =
             try {
@@ -1451,9 +1498,9 @@ class DetailsViewModel(
                     throw e
                 } catch (_: Throwable) {
                 }
-            } ?: return
-        val packageName = inspection.packageName.takeIf { it.isNotBlank() } ?: return
-        val assetFingerprint = inspection.signingFingerprint?.takeIf { it.isNotBlank() } ?: return
+            } ?: return ProbeOutcome.NotMatching
+        val packageName = inspection.packageName.takeIf { it.isNotBlank() } ?: return ProbeOutcome.NotMatching
+        val assetFingerprint = inspection.signingFingerprint?.takeIf { it.isNotBlank() } ?: return ProbeOutcome.NotMatching
         val installedInfo =
             try {
                 packageMonitor.getInstalledPackageInfo(packageName)
@@ -1461,16 +1508,16 @@ class DetailsViewModel(
                 throw e
             } catch (_: Throwable) {
                 null
-            } ?: return
-        val deviceFingerprint = installedInfo.signingFingerprint?.takeIf { it.isNotBlank() } ?: return
+            } ?: return ProbeOutcome.NotMatching
+        val deviceFingerprint = installedInfo.signingFingerprint?.takeIf { it.isNotBlank() } ?: return ProbeOutcome.Transient
         if (!assetFingerprint.equals(deviceFingerprint, ignoreCase = true)) {
             logger.debug("Probe found $packageName installed with a different signing key; skipping")
-            return
+            return ProbeOutcome.NotMatching
         }
         if (installedAppsRepository.getAppByRepoId(repo.id) != null ||
             installedAppsRepository.getAppByPackage(packageName) != null
         ) {
-            return
+            return ProbeOutcome.NotMatching
         }
         val latestTag = release.tagName
         val installedVersionName =
@@ -1520,10 +1567,11 @@ class DetailsViewModel(
                     latestVersion = latestTag,
                     initialUpdateAvailable = updateAvailable,
                 ),
-            ) ?: return
+            ) ?: return ProbeOutcome.Transient
         logger.debug("Recognized externally installed app $packageName for ${repo.fullName}")
-        if (saved.packageName != packageName) return
+        if (saved.packageName != packageName) return ProbeOutcome.NotMatching
         installedAppsRepository.checkForUpdatesWithReleases(packageName, _state.value.allReleases)
+        return ProbeOutcome.Recognized
     }
 
     private fun installViaExternalApp() {
@@ -3759,6 +3807,10 @@ class DetailsViewModel(
         const val PROBE_CACHE_TTL_MS = 5L * 60L * 1000L
         const val PROBE_CACHE_LIMIT = 100
         const val MAX_PROBE_ASSET_BYTES = 200L * 1024L * 1024L
+        const val MAX_PROBE_ASSETS = 3
+        const val MAX_PROBE_RELEASES = 2
+        const val MAX_PROBE_ROUNDS = 3
+        const val PROBE_RETRY_DELAY_MS = 2_000L
 
         val probeTimestamps = mutableMapOf<String, Long>()
         val probesInFlight = mutableSetOf<String>()

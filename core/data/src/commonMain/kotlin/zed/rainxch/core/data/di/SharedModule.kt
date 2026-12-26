@@ -62,6 +62,7 @@ import zed.rainxch.core.data.repository.UserSessionRepositoryImpl
 import zed.rainxch.core.data.services.BuildKonfigAppVersionInfo
 import zed.rainxch.core.data.services.DefaultDownloadOrchestrator
 import zed.rainxch.core.data.services.DefaultSystemInstallSerializer
+import zed.rainxch.core.data.services.InstalledAppRecognizer
 import zed.rainxch.core.domain.getPlatform
 import zed.rainxch.core.domain.logging.KomiStoreLogger
 import zed.rainxch.core.domain.model.settings.ProxyConfig
@@ -89,6 +90,7 @@ import zed.rainxch.core.domain.repository.UserSessionRepository
 import zed.rainxch.core.domain.system.AppVersionInfo
 import zed.rainxch.core.domain.system.DownloadOrchestrator
 import zed.rainxch.core.domain.system.ExternalAppScanner
+import zed.rainxch.core.domain.system.InstalledRepoMatcher
 import zed.rainxch.core.domain.system.MultiSourceDownloader
 import zed.rainxch.core.domain.system.SystemInstallSerializer
 import zed.rainxch.core.domain.use_cases.SyncInstalledAppsUseCase
@@ -151,6 +153,23 @@ val coreModule =
                 digestVerifier = get(),
             )
         }
+
+        single<InstalledAppRecognizer> {
+            InstalledAppRecognizer(
+                packageMonitor = get(),
+                clientProvider = get(),
+                rateLimitRepository = get(),
+                tokenStore = get(),
+                installer = get(),
+                downloader = get(),
+                apkInspector = get(),
+                installedAppsRepository = get(),
+                externalLinkDao = get(),
+                ksafe = get(qualifier = named("prefs")),
+            )
+        }
+
+        single<InstalledRepoMatcher> { get<InstalledAppRecognizer>() }
 
         single<StarredRepository> {
             StarredRepositoryImpl(
