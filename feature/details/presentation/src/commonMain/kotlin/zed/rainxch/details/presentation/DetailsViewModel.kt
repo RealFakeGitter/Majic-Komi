@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.format
@@ -43,8 +44,10 @@ import zed.rainxch.core.domain.model.apk.ApkPackageInfo
 import zed.rainxch.core.domain.model.error.RateLimitException
 import zed.rainxch.core.domain.model.error.RefreshError
 import zed.rainxch.core.domain.model.error.RefreshException
+import zed.rainxch.core.domain.model.installation.InstallSource
 import zed.rainxch.core.domain.model.installation.InstalledApp
 import zed.rainxch.core.domain.model.installation.InstallerType
+import zed.rainxch.core.domain.model.installation.SystemPackageInfo
 import zed.rainxch.core.domain.model.installation.isReallyInstalled
 import zed.rainxch.core.domain.model.repository.DiscoveryPlatform
 import zed.rainxch.core.domain.model.repository.FavoriteRepo
@@ -111,6 +114,12 @@ import zed.rainxch.githubstore.core.presentation.res.failed_to_open_app
 import zed.rainxch.githubstore.core.presentation.res.failed_to_share_link
 import zed.rainxch.githubstore.core.presentation.res.failed_to_uninstall
 import zed.rainxch.githubstore.core.presentation.res.installer_saved_downloads
+import zed.rainxch.githubstore.core.presentation.res.installer_source_browser
+import zed.rainxch.githubstore.core.presentation.res.installer_source_fdroid
+import zed.rainxch.githubstore.core.presentation.res.installer_source_obtainium
+import zed.rainxch.githubstore.core.presentation.res.installer_source_play_store
+import zed.rainxch.githubstore.core.presentation.res.installer_source_sideload
+import zed.rainxch.githubstore.core.presentation.res.installer_source_unknown
 import zed.rainxch.githubstore.core.presentation.res.link_copied_to_clipboard
 import zed.rainxch.githubstore.core.presentation.res.rate_limit_exceeded
 import zed.rainxch.githubstore.core.presentation.res.rate_limit_exceeded_retry_in
@@ -1301,10 +1310,27 @@ class DetailsViewModel(
                         }
 
                     val insights = computeReleaseInsights(_state.value.allReleases, primary)
+                    val installedFromLabel =
+                        if (primary?.installSource == InstallSource.EXTERNAL) {
+                            val installerPackage =
+                                try {
+                                    packageMonitor
+                                        .getInstalledPackageInfo(primary.packageName)
+                                        ?.installerPackageName
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            externalInstallerLabel(installerPackage)
+                        } else {
+                            null
+                        }
                     _state.update {
                         it.copy(
                             installedApp = primary,
                             installedApps = apps,
+                            installedFromLabel = installedFromLabel,
                             mergedChangelog = insights.mergedChangelog,
                             mergedChangelogBaseTag = insights.mergedChangelogBaseTag,
                             stalledStableSinceDays = insights.stalledStableSinceDays,
@@ -1314,6 +1340,190 @@ class DetailsViewModel(
                     }
                 }
         }
+    }
+
+    private suspend fun externalInstallerLabel(installerPackage: String?): String =
+        when {
+            installerPackage == null -> {
+                getString(Res.string.installer_source_unknown)
+            }
+
+            installerPackage == "com.android.vending" -> {
+                getString(Res.string.installer_source_play_store)
+            }
+
+            installerPackage in BROWSER_INSTALLER_PACKAGES -> {
+                getString(Res.string.installer_source_browser)
+            }
+
+            installerPackage.contains("obtainium", ignoreCase = true) -> {
+                getString(Res.string.installer_source_obtainium)
+            }
+
+            installerPackage == "org.fdroid.fdroid" -> {
+                getString(Res.string.installer_source_fdroid)
+            }
+
+            installerPackage == "com.android.shell" || installerPackage.contains("packageinstaller") -> {
+                getString(Res.string.installer_source_sideload)
+            }
+
+            else -> {
+                installerPackage
+            }
+        }
+
+    @OptIn(ExperimentalTime::class)
+    private fun maybeRecognizeExternalInstall(repo: GithubRepoSummary) {
+        if (platform != Platform.ANDROID || sourceHostParam != null) return
+        if (!packageMonitor.canEnumerateInstalledPackages()) return
+        val releases = _state.value.allReleases
+        val release =
+            releases.firstOrNull { r ->
+                !r.isEffectivelyPreRelease() && r.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
+            } ?: releases.firstOrNull { r ->
+                r.assets.any { it.name.endsWith(".apk", ignoreCase = true) }
+            } ?: return
+        val (installable, primary) = recomputeAssetsForRelease(release, null, null)
+        val asset = primary?.takeIf { it.name.endsWith(".apk", ignoreCase = true) } ?: return
+        val probeKey = "${repo.id}:${asset.id}"
+        val now = System.now().toEpochMilliseconds()
+        val probedAt = probeTimestamps[probeKey]
+        if (probedAt != null && now - probedAt < PROBE_CACHE_TTL_MS) return
+        if (!probesInFlight.add(probeKey)) return
+        probeTimestamps[probeKey] = now
+        if (probeTimestamps.size > PROBE_CACHE_LIMIT) {
+            probeTimestamps.entries.removeAll { now - it.value > PROBE_CACHE_TTL_MS }
+        }
+        viewModelScope.launch {
+            try {
+                recognizeExternalInstall(repo, release, installable, asset)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.warn("External install probe failed for ${repo.fullName}: ${t.message}")
+            } finally {
+                probesInFlight.remove(probeKey)
+            }
+        }
+    }
+
+    private suspend fun recognizeExternalInstall(
+        repo: GithubRepoSummary,
+        release: GithubRelease,
+        installable: List<GithubAsset>,
+        asset: GithubAsset,
+    ) {
+        if (installedAppsRepository.getAppByRepoId(repo.id) != null) return
+        if (asset.size <= 0L || asset.size > MAX_PROBE_ASSET_BYTES) return
+        val fileName = "komi-probe-${asset.id}.apk"
+        val path =
+            try {
+                withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                    downloader.saveToFile(asset.downloadUrl, fileName)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.warn("Probe download failed for ${repo.fullName}: ${t.message}")
+                null
+            }
+        if (path == null) {
+            try {
+                downloader.discardPartial(fileName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        val inspection =
+            try {
+                apkInspector.inspectFile(path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } finally {
+                try {
+                    downloader.deleteDownloadedFile(fileName)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
+            } ?: return
+        val packageName = inspection.packageName.takeIf { it.isNotBlank() } ?: return
+        val assetFingerprint = inspection.signingFingerprint?.takeIf { it.isNotBlank() } ?: return
+        val installedInfo =
+            try {
+                packageMonitor.getInstalledPackageInfo(packageName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return
+        val deviceFingerprint = installedInfo.signingFingerprint?.takeIf { it.isNotBlank() } ?: return
+        if (!assetFingerprint.equals(deviceFingerprint, ignoreCase = true)) {
+            logger.debug("Probe found $packageName installed with a different signing key; skipping")
+            return
+        }
+        if (installedAppsRepository.getAppByRepoId(repo.id) != null ||
+            installedAppsRepository.getAppByPackage(packageName) != null
+        ) {
+            return
+        }
+        val latestTag = release.tagName
+        val installedVersionName =
+            installedInfo.versionName.takeIf {
+                it.isNotBlank() && it != SystemPackageInfo.UNKNOWN_VERSION_NAME
+            }
+        val reconcilable = VersionMath.versionsReconcilable(installedVersionName, latestTag)
+        val installedTag = if (reconcilable) installedVersionName ?: latestTag else latestTag
+        val updateAvailable =
+            if (reconcilable) {
+                VersionMath.isVersionNewer(latestTag, installedTag)
+            } else {
+                !VersionMath.isExactSameVersion(latestTag, installedTag)
+            }
+        val installedIsLatest =
+            !updateAvailable && VersionMath.isExactSameVersion(latestTag, installedTag)
+        val apkAssets = installable.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val pickedIndex = apkAssets.indexOfFirst { it.id == asset.id }.takeIf { it >= 0 }
+        val appLabel = inspection.appLabel.takeIf { it.isNotBlank() && it != packageName } ?: repo.name
+        val saved =
+            installationManager.saveNewInstalledApp(
+                SaveInstalledAppParams(
+                    repo = repo,
+                    apkInfo =
+                        ApkPackageInfo(
+                            packageName = packageName,
+                            versionName = installedInfo.versionName,
+                            versionCode = installedInfo.versionCode,
+                            appName = appLabel,
+                            signingFingerprint = deviceFingerprint,
+                        ),
+                    assetName = asset.name,
+                    assetUrl = asset.downloadUrl,
+                    assetSize = asset.size,
+                    releaseTag = latestTag,
+                    releaseId = release.id.takeIf { installedIsLatest },
+                    assetId = asset.id.takeIf { installedIsLatest },
+                    assetDigest = asset.digest.takeIf { installedIsLatest },
+                    releasePublishedAt = release.publishedAt,
+                    isPendingInstall = false,
+                    isFavourite = _state.value.isFavourite,
+                    siblingAssetCount = apkAssets.size,
+                    pickedAssetIndex = pickedIndex,
+                    sourceHost = null,
+                    installSource = InstallSource.EXTERNAL,
+                    installedVersionTag = installedTag,
+                    latestVersion = latestTag,
+                    initialUpdateAvailable = updateAvailable,
+                ),
+            ) ?: return
+        logger.debug("Recognized externally installed app $packageName for ${repo.fullName}")
+        if (saved.packageName != packageName) return
+        installedAppsRepository.checkForUpdatesWithReleases(packageName, _state.value.allReleases)
     }
 
     private fun installViaExternalApp() {
@@ -3081,6 +3291,9 @@ class DetailsViewModel(
                 }
 
                 observeInstalledApp(repo.id)
+                if (installedApp == null) {
+                    maybeRecognizeExternalInstall(repo)
+                }
                 loadReviewsPreview(repo)
 
                 maybeAutoTranslate(
@@ -3542,5 +3755,30 @@ class DetailsViewModel(
         const val PREVIEW_REVIEW_COUNT = 3
 
         const val NO_ORCHESTRATOR_KEY = ""
+        const val PROBE_TIMEOUT_MS = 60_000L
+        const val PROBE_CACHE_TTL_MS = 5L * 60L * 1000L
+        const val PROBE_CACHE_LIMIT = 100
+        const val MAX_PROBE_ASSET_BYTES = 200L * 1024L * 1024L
+
+        val probeTimestamps = mutableMapOf<String, Long>()
+        val probesInFlight = mutableSetOf<String>()
+
+        val BROWSER_INSTALLER_PACKAGES =
+            setOf(
+                "com.android.chrome",
+                "com.chrome.beta",
+                "com.chrome.dev",
+                "com.chrome.canary",
+                "com.brave.browser",
+                "org.mozilla.firefox",
+                "org.mozilla.firefox_beta",
+                "org.mozilla.fenix",
+                "com.microsoft.emmx",
+                "com.vivaldi.browser",
+                "com.sec.android.app.sbrowser",
+                "com.duckduckgo.mobile.android",
+                "com.opera.browser",
+                "com.opera.mini.native",
+            )
     }
 }

@@ -60,6 +60,7 @@ class AndroidPackageMonitor(
                     isInstalled = true,
                     signingFingerprint = signingFingerprint,
                     apkPath = packageInfo.applicationInfo?.sourceDir,
+                    installerPackageName = resolveInstallerPackageName(packageName),
                 )
             }.getOrElse { e ->
                 // null means ONLY "positively not installed" (NameNotFoundException). Any other

@@ -24,6 +24,8 @@ interface Downloader {
 
     suspend fun getDownloadedFilePath(fileName: String): String?
 
+    suspend fun deleteDownloadedFile(fileName: String): Boolean = false
+
     suspend fun cancelDownload(fileName: String): Boolean
 
     suspend fun discardPartial(fileName: String): Boolean

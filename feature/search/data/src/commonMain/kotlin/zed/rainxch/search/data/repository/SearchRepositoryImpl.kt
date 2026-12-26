@@ -48,15 +48,26 @@ class SearchRepositoryImpl(
     private val tokenStore: zed.rainxch.core.data.data_source.TokenStore,
 ) : SearchRepository {
     private val httpClient: HttpClient get() = clientProvider.client
-    private val releaseCheckCache = LruCache<String, GithubRepoSummary>(maxSize = 500)
+    private val releaseCheckCache = LruCache<String, InstallerCheck>(maxSize = 500)
     private val cacheMutex = Mutex()
+
+    private sealed interface InstallerCheck {
+        data class Found(
+            val summary: GithubRepoSummary,
+        ) : InstallerCheck
+
+        data object Missing : InstallerCheck
+
+        data object Unknown : InstallerCheck
+    }
 
     companion object {
         private const val PER_PAGE = 100
         private const val VERIFY_CONCURRENCY = 15
-        private const val PER_CHECK_TIMEOUT_MS = 2000L
+        private const val PER_CHECK_TIMEOUT_MS = 4000L
         private const val MAX_AUTO_SKIP_PAGES = 3
         private const val BACKEND_PAGE_SIZE = 20
+        private const val RELEASE_CHECK_WINDOW = 10
     }
 
     private fun searchCacheKey(
@@ -108,14 +119,56 @@ class SearchRepositoryImpl(
             }
 
             val backendResult = tryBackendSearch(query, platform, sortBy, page)
-            if (backendResult != null) {
+            val needsGithubSupplement =
+                backendResult == null || backendResult.repos.size < BACKEND_PAGE_SIZE
+
+            if (!needsGithubSupplement) {
                 cacheManager.put(cacheKey, backendResult, SEARCH_RESULTS)
                 send(backendResult.prepend(privateMatches))
                 return@channelFlow
             }
 
-            fallbackGithubSearch(query, platform, language, sortBy, sortOrder, page, cacheKey, privateMatches)
+            val githubResult =
+                try {
+                    searchGithubDirect(query, platform, language, sortBy, sortOrder, page)
+                } catch (e: RateLimitException) {
+                    if (backendResult == null) throw e
+                    null
+                }
+
+            val combined = combineResults(backendResult, githubResult, page)
+            if (combined.repos.isNotEmpty()) {
+                cacheManager.put(cacheKey, combined, SEARCH_RESULTS)
+            }
+            send(combined.prepend(privateMatches))
         }.flowOn(Dispatchers.IO)
+
+    private fun combineResults(
+        backendResult: PaginatedDiscoveryRepositories?,
+        githubResult: PaginatedDiscoveryRepositories?,
+        page: Int,
+    ): PaginatedDiscoveryRepositories {
+        if (backendResult == null) {
+            return githubResult
+                ?: PaginatedDiscoveryRepositories(
+                    repos = emptyList(),
+                    hasMore = false,
+                    nextPageIndex = page,
+                )
+        }
+        if (githubResult == null) return backendResult
+        val seen = backendResult.repos.mapTo(mutableSetOf()) { it.id }
+        val extras = githubResult.repos.filter { it.id !in seen }
+        return PaginatedDiscoveryRepositories(
+            repos = backendResult.repos + extras,
+            hasMore = backendResult.hasMore || githubResult.hasMore,
+            nextPageIndex = page + 1,
+            totalCount =
+                (backendResult.totalCount ?: backendResult.repos.size) +
+                    (githubResult.totalCount ?: extras.size),
+            passthroughAttempted = backendResult.passthroughAttempted,
+        )
+    }
 
     private suspend fun isSignedIn(): Boolean =
         try {
@@ -285,21 +338,19 @@ class SearchRepositoryImpl(
         )
     }
 
-    private suspend fun kotlinx.coroutines.channels.ProducerScope<PaginatedDiscoveryRepositories>.fallbackGithubSearch(
+    private suspend fun searchGithubDirect(
         query: String,
         platform: DiscoveryPlatform,
         language: ProgrammingLanguage,
         sortBy: SortBy,
         sortOrder: SortOrder,
         page: Int,
-        cacheKey: String,
-        privateMatches: List<GithubRepoSummary>,
-    ) {
+    ): PaginatedDiscoveryRepositories? {
         val searchQuery = buildSearchQuery(query, language)
         val sort = sortBy.toGithubSortParam()
         val order = sortOrder.toGithubParam()
 
-        try {
+        return try {
             var currentPage = page
             var pagesSkipped = 0
 
@@ -318,75 +369,57 @@ class SearchRepositoryImpl(
                                     parameter("order", order)
                                 }
                             }
-                        }.getOrThrow()
+                        }.getOrNull() ?: return null
 
                 val total = response.totalCount
                 val baseHasMore =
                     (currentPage * PER_PAGE) < total && response.items.isNotEmpty()
 
                 if (response.items.isEmpty()) {
-                    send(
-                        PaginatedDiscoveryRepositories(
-                            repos = emptyList(),
-                            hasMore = false,
-                            nextPageIndex = currentPage + 1,
-                            totalCount = total,
-                        ).prepend(privateMatches),
+                    return PaginatedDiscoveryRepositories(
+                        repos = emptyList(),
+                        hasMore = false,
+                        nextPageIndex = currentPage + 1,
+                        totalCount = total,
                     )
-                    return
                 }
 
                 val verified = verifyBatch(response.items, platform)
 
                 if (verified.isNotEmpty()) {
-                    val result =
-                        PaginatedDiscoveryRepositories(
-                            repos = verified,
-                            hasMore = baseHasMore,
-                            nextPageIndex = currentPage + 1,
-                            totalCount = total,
-                        )
-                    cacheManager.put(cacheKey, result, SEARCH_RESULTS)
-                    send(result.prepend(privateMatches))
-                    return
+                    return PaginatedDiscoveryRepositories(
+                        repos = verified,
+                        hasMore = baseHasMore,
+                        nextPageIndex = currentPage + 1,
+                        totalCount = total,
+                    )
                 }
 
                 if (!baseHasMore) {
-                    send(
-                        PaginatedDiscoveryRepositories(
-                            repos = emptyList(),
-                            hasMore = false,
-                            nextPageIndex = currentPage + 1,
-                            totalCount = total,
-                        ).prepend(privateMatches),
+                    return PaginatedDiscoveryRepositories(
+                        repos = emptyList(),
+                        hasMore = false,
+                        nextPageIndex = currentPage + 1,
+                        totalCount = total,
                     )
-                    return
                 }
 
                 currentPage++
                 pagesSkipped++
             }
 
-            send(
-                PaginatedDiscoveryRepositories(
-                    repos = emptyList(),
-                    hasMore = true,
-                    nextPageIndex = currentPage + 1,
-                    totalCount = null,
-                ).prepend(privateMatches),
+            PaginatedDiscoveryRepositories(
+                repos = emptyList(),
+                hasMore = true,
+                nextPageIndex = currentPage + 1,
+                totalCount = null,
             )
         } catch (e: RateLimitException) {
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            send(
-                PaginatedDiscoveryRepositories(
-                    repos = emptyList(),
-                    hasMore = false,
-                    nextPageIndex = page,
-                ).prepend(privateMatches),
-            )
+            null
         }
     }
 
@@ -404,7 +437,7 @@ class SearchRepositoryImpl(
                             semaphore.withPermit {
                                 withTimeoutOrNull(PER_CHECK_TIMEOUT_MS) {
                                     checkRepoHasInstallersCached(repo, searchPlatform)
-                                }
+                                } ?: InstallerCheck.Unknown
                             }
                         } catch (_: CancellationException) {
                             null
@@ -413,6 +446,7 @@ class SearchRepositoryImpl(
                 }
             }
 
+        val fallbackSummaries = items.map { it.toSummary() }
         return buildList {
             for (i in items.indices) {
                 currentCoroutineContext().ensureActive()
@@ -424,7 +458,11 @@ class SearchRepositoryImpl(
                     } catch (_: Exception) {
                         null
                     }
-                if (result != null) add(result)
+                when (result) {
+                    is InstallerCheck.Found -> add(result.summary)
+                    InstallerCheck.Missing -> Unit
+                    InstallerCheck.Unknown, null -> add(fallbackSummaries[i])
+                }
             }
         }
     }
@@ -505,69 +543,57 @@ class SearchRepositoryImpl(
     private suspend fun checkRepoHasInstallers(
         repo: GithubRepoNetworkModel,
         targetPlatform: DiscoveryPlatform,
-    ): GithubRepoSummary? {
+    ): InstallerCheck {
         return try {
             val allReleases =
                 httpClient
                     .executeRequest<List<GithubReleaseNetworkModel>> {
                         get("/repos/${repo.owner.login}/${repo.name}/releases") {
                             header("Accept", "application/vnd.github.v3+json")
-                            parameter("per_page", 5)
+                            parameter("per_page", RELEASE_CHECK_WINDOW)
                         }
-                    }.getOrNull() ?: return null
+                    }.getOrNull() ?: return InstallerCheck.Unknown
 
-            val stableRelease =
-                allReleases.firstOrNull {
-                    it.draft != true && it.prerelease != true
-                }
+            val published = allReleases.filter { it.draft != true }
+            if (published.isEmpty()) return InstallerCheck.Missing
 
-            if (stableRelease == null || stableRelease.assets.isEmpty()) {
-                return null
-            }
+            val ordered = published.filter { it.prerelease != true } + published.filter { it.prerelease == true }
+            val releaseWithAssets =
+                ordered.firstOrNull { release ->
+                    release.assets.any { asset -> assetMatchesPlatform(asset.name, targetPlatform) }
+                } ?: return InstallerCheck.Missing
 
-            val hasRelevantAssets =
-                stableRelease.assets.any { asset ->
-                    assetMatchesPlatform(asset.name, targetPlatform)
-                }
-
-            if (hasRelevantAssets) {
-                val assetNames = stableRelease.assets.map { it.name }
-                val platforms = detectAvailablePlatforms(assetNames)
-                val summary = repo.toSummary()
+            val assetNames = releaseWithAssets.assets.map { it.name }
+            val summary = repo.toSummary()
+            InstallerCheck.Found(
                 summary.copy(
-                    updatedAt = stableRelease.publishedAt ?: summary.updatedAt,
-                    availablePlatforms = platforms,
-                )
-            } else {
-                null
-            }
+                    updatedAt = releaseWithAssets.publishedAt ?: summary.updatedAt,
+                    availablePlatforms = detectAvailablePlatforms(assetNames),
+                ),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            null
+            InstallerCheck.Unknown
         }
     }
 
     private suspend fun checkRepoHasInstallersCached(
         repo: GithubRepoNetworkModel,
         targetPlatform: DiscoveryPlatform,
-    ): GithubRepoSummary? {
+    ): InstallerCheck {
         val key = "${repo.owner.login}/${repo.name}:LATEST_PLATFORM_${targetPlatform.name}"
         val cached =
             cacheMutex.withLock {
                 if (releaseCheckCache.contains(key)) releaseCheckCache.get(key) else null
             }
-        if (cached != null ||
-            cacheMutex.withLock {
-                releaseCheckCache.contains(key) && releaseCheckCache.get(key) == null
-            }
-        ) {
-            return cached
-        }
+        if (cached != null) return cached
 
         val result = checkRepoHasInstallers(repo, targetPlatform)
-        cacheMutex.withLock {
-            releaseCheckCache.put(key, result)
+        if (result != InstallerCheck.Unknown) {
+            cacheMutex.withLock {
+                releaseCheckCache.put(key, result)
+            }
         }
         return result
     }

@@ -235,7 +235,7 @@ class GithubStoreApp : Application() {
                         repoName = SELF_REPO_NAME,
                         repoOwner = SELF_REPO_OWNER,
                         repoOwnerAvatarUrl = SELF_AVATAR_URL,
-                        repoDescription = "A cross-platform app store for GitHub releases",
+                        repoDescription = "Majic Komi, a fork of Komi Store",
                         primaryLanguage = "Kotlin",
                         repoUrl = "https://github.com/$SELF_REPO_OWNER/$SELF_REPO_NAME",
                         installedVersion = versionName,
@@ -245,7 +245,7 @@ class GithubStoreApp : Application() {
                         latestAssetName = null,
                         latestAssetUrl = null,
                         latestAssetSize = null,
-                        appName = "Komi Store",
+                        appName = "Majic Komi",
                         installSource = InstallSource.THIS_APP,
                         installedAt = now,
                         lastCheckedAt = 0L,
@@ -336,15 +336,15 @@ class GithubStoreApp : Application() {
     }
 
     companion object {
-        private const val SELF_REPO_ID = 1101281251L
+        private const val SELF_REPO_ID = 1511974032L
         private const val SELF_SHA256_FINGERPRINT =
             @Suppress("ktlint:standard:max-line-length")
-            "B7:F2:8E:19:8E:48:C1:93:B0:38:C6:5D:92:DD:F7:BC:07:7B:0D:B5:9E:BC:9B:25:0A:6D:AC:48:C1:18:03:CA"
-        private const val SELF_REPO_OWNER = "komi-store"
-        private const val SELF_REPO_NAME = "komi-store"
+            "8C:29:7D:4B:0B:FD:D1:95:89:FC:A2:A9:82:3E:43:99:FC:FC:A2:EC:25:75:2D:8A:71:B3:84:6B:22:57:D3:03"
+        private const val SELF_REPO_OWNER = "RealFakeGitter"
+        private const val SELF_REPO_NAME = "Majic-Komi"
         private const val SELF_AVATAR_URL =
             @Suppress("ktlint:standard:max-line-length")
-            "https://raw.githubusercontent.com/komi-store/komi-store/refs/heads/main/media-resources/app_icon.png"
+            "https://raw.githubusercontent.com/RealFakeGitter/Majic-Komi/refs/heads/main/media-resources/app_icon.png"
         const val UPDATES_CHANNEL_ID = "app_updates"
         const val UPDATE_SERVICE_CHANNEL_ID = "update_service"
         const val DOWNLOADS_CHANNEL_ID = "app_downloads"
