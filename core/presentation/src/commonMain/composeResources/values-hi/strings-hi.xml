@@ -1,7 +1,7 @@
 <resources>
 
     <!-- Apps feature - App -->
-    <string name="app_name">Komi Store</string>
+    <string name="app_name">Majic Komi</string>
 
     <string name="navigate_back">वापस जाएँ</string>
     <string name="check_for_updates">अपडेट के लिए जाँच करें</string>
@@ -742,7 +742,7 @@
     <string name="external_import_installer_fdroid">F-Droid</string>
     <string name="external_import_installer_browser">ब्राउज़र</string>
     <string name="external_import_installer_sideload">Sideload</string>
-    <string name="external_import_installer_self">Komi Store</string>
+    <string name="external_import_installer_self">Majic Komi</string>
     <string name="external_import_installer_unknown">अज्ञात स्रोत</string>
     <string name="external_import_undo_linked">%1$s लिंक किया गया।</string>
     <string name="external_import_undo_skipped">%1$s छोड़ा गया।</string>
@@ -974,7 +974,7 @@
     <string name="import_summary_collapse">विवरण छिपाएँ</string>
     <string name="import_summary_expand">विवरण दिखाएँ</string>
     <string name="import_summary_failed">%1$d विफल</string>
-    <string name="import_summary_format_native">Komi Store</string>
+    <string name="import_summary_format_native">Majic Komi</string>
     <string name="import_summary_format_obtainium">Obtainium</string>
     <string name="import_summary_imported">%1$d आयात किए गए</string>
     <string name="import_summary_non_github">%1$d GitHub नहीं</string>
@@ -1224,7 +1224,7 @@
     <string name="translation_provider_deepl">DeepL</string>
     <string name="translation_provider_libre">LibreTranslate</string>
     <string name="translation_provider_microsoft">Microsoft</string>
-    <string name="tweaks_app_info_app_name">Komi Store</string>
+    <string name="tweaks_app_info_app_name">Majic Komi</string>
     <string name="tweaks_app_info_licenses_subtitle">ऐप में उपयोग की गई लाइब्रेरियाँ।</string>
     <string name="tweaks_app_info_licenses_title">ओपन सोर्स लाइसेंस</string>
     <string name="tweaks_app_info_privacy_policy_subtitle">github-store.org पर देखें।</string>
@@ -1466,7 +1466,7 @@
     <string name="sidebar_nav_search_jp">検索</string>
     <string name="sidebar_nav_you_jp">あなた</string>
     <string name="sidebar_platform_jp">対応</string>
-    <string name="feed_masthead_title">Komi Store</string>
+    <string name="feed_masthead_title">Majic Komi</string>
     <string name="feed_masthead_title_accent">Store</string>
     <string name="platform_section_ios">iOS</string>
     <string name="paper_nord">Nord</string>

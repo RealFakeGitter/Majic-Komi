@@ -1,7 +1,7 @@
 <resources>
 
     <!-- Apps feature - App -->
-    <string name="app_name">Komi Store</string>
+    <string name="app_name">Majic Komi</string>
 
     <string name="navigate_back">뒤로 이동</string>
     <string name="check_for_updates">업데이트 확인</string>
@@ -735,7 +735,7 @@
     <string name="external_import_installer_fdroid">F-Droid</string>
     <string name="external_import_installer_browser">브라우저</string>
     <string name="external_import_installer_sideload">Sideload</string>
-    <string name="external_import_installer_self">Komi Store</string>
+    <string name="external_import_installer_self">Majic Komi</string>
     <string name="external_import_installer_unknown">알 수 없는 출처</string>
     <string name="external_import_undo_linked">%1$s이(가) 연결되었습니다.</string>
     <string name="external_import_undo_skipped">%1$s이(가) 건너뛰어졌습니다.</string>
@@ -964,7 +964,7 @@
     <string name="import_summary_collapse">세부정보 숨기기</string>
     <string name="import_summary_expand">세부정보 표시</string>
     <string name="import_summary_failed">%1$d개 실패</string>
-    <string name="import_summary_format_native">Komi Store</string>
+    <string name="import_summary_format_native">Majic Komi</string>
     <string name="import_summary_format_obtainium">Obtainium</string>
     <string name="import_summary_imported">%1$d개 가져옴</string>
     <string name="import_summary_non_github">%1$d개는 GitHub 아님</string>
@@ -1220,7 +1220,7 @@
     <string name="translation_provider_deepl">DeepL</string>
     <string name="translation_provider_libre">LibreTranslate</string>
     <string name="translation_provider_microsoft">Microsoft</string>
-    <string name="tweaks_app_info_app_name">Komi Store</string>
+    <string name="tweaks_app_info_app_name">Majic Komi</string>
     <string name="tweaks_app_info_licenses_subtitle">앱에서 사용하는 라이브러리.</string>
     <string name="tweaks_app_info_licenses_title">오픈 소스 라이선스</string>
     <string name="tweaks_app_info_privacy_policy_subtitle">github-store.org에서 보기.</string>
@@ -1450,7 +1450,7 @@
     <string name="sidebar_nav_search_jp">検索</string>
     <string name="sidebar_nav_you_jp">あなた</string>
     <string name="sidebar_platform_jp">対応</string>
-    <string name="feed_masthead_title">Komi Store</string>
+    <string name="feed_masthead_title">Majic Komi</string>
     <string name="feed_masthead_title_accent">Store</string>
     <string name="platform_section_ios">iOS</string>
     <string name="paper_nord">Nord</string>
