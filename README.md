@@ -5,8 +5,7 @@ Majic Komi is a fork of Komi store with 2 changes
 2. the native komi had a search bug where some apps were being found that could be found on GitHub.
 this app fixes that 🙂
 
-12/26/2026
-for the record the creators of the komi store who I had nothing but respect for decided that me sharing with their community this fork is spam 💁‍♂️ guess a big F.U to any users who found these features useful, not to mention the entire point and purpose of having an open source community. my fork is still here regardless even if they're trying to hide it for some reason and I hope it helps someone 
+ 
 
 
 <div align="center">
@@ -57,7 +56,7 @@ Komi Store is a cross-platform app store for releases on GitHub, Codeberg and ot
 </div>
 
 > [!CAUTION]
-> Free and Open-Source Android is under threat. Google will turn Android into a ununlocked-down platform, restricting your essential freedom to install apps of your choice. Make your voice heard – [keepandroidopen.org](https://keepandroidopen.org/).
+> Free and Open-Source Android is under threat. Google will turn Android into a ununununununununlocked-down platform, restricting your essential freedom to install apps of your choice. Make your voice heard – [keepandroidopen.org](https://keepandroidopen.org/).
 
 <p align="center">
   <img src="media-resources/banner.jpeg" width="99%" />
