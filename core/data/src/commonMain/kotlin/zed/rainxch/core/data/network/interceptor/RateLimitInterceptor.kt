@@ -10,8 +10,6 @@ import io.ktor.util.AttributeKey
 import kotlinx.coroutines.currentCoroutineContext
 import zed.rainxch.core.data.network.BACKGROUND_HEADER
 import zed.rainxch.core.data.network.BackgroundRequest
-import kotlinx.coroutines.currentCoroutineContext
-import zed.rainxch.core.data.network.BackgroundRequest
 import zed.rainxch.core.domain.model.error.RateLimitException
 import zed.rainxch.core.domain.model.error.RateLimitInfo
 import zed.rainxch.core.domain.repository.RateLimitRepository
@@ -49,7 +47,6 @@ class RateLimitInterceptor(
                     val isBackground =
                         currentCoroutineContext()[BackgroundRequest] != null ||
                             response.call.request.headers[BACKGROUND_HEADER] == "1"
-                    val isBackground = currentCoroutineContext()[BackgroundRequest] != null
                     plugin.rateLimitRepository.updateRateLimit(
                         rateLimitInfo = rateLimitInfo,
                         notifyExhausted = !isBackground && isErrorResponse && rateLimitInfo.isExhausted,

@@ -1860,9 +1860,11 @@ class DetailsViewModel(
     }
 
     private fun openObtainium() {
-        _state.value.repository?.let { repo ->
+        val repo = _state.value.repository
+        repo?.owner?.login?.let {
             installer.openInObtainium(
-                repoUrl = repo.htmlUrl,
+                repoOwner = it,
+                repoName = repo.name,
                 onOpenInstaller = {
                     viewModelScope.launch {
                         _events.send(
@@ -1921,9 +1923,7 @@ class DetailsViewModel(
         viewModelScope.launch {
             _state.value.repository?.let { repo ->
                 runCatching {
-                    // The website only opens GitHub repos.
-                    val link = if (repo.sourceHost == null) "https://github-store.org/app?repo=${repo.fullName}" else repo.htmlUrl
-                    shareManager.shareText(link)
+                    shareManager.shareText("https://github-store.org/app?repo=${repo.fullName}")
                 }.onFailure { t ->
                     logger.error("Failed to share link: ${t.message}")
                     _events.send(
