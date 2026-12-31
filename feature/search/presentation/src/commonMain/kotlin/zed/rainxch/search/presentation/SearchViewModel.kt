@@ -39,6 +39,7 @@ import zed.rainxch.core.domain.repository.UserSessionRepository
 import zed.rainxch.core.domain.system.InstalledRepoMatcher
 import zed.rainxch.core.domain.use_cases.SyncInstalledAppsUseCase
 import zed.rainxch.core.presentation.model.DiscoveryRepositoryUi
+import zed.rainxch.core.presentation.utils.toLoadErrorMessage
 import zed.rainxch.core.presentation.utils.toUi
 import zed.rainxch.domain.repository.SearchHistoryRepository
 import zed.rainxch.domain.repository.SearchRepository
@@ -511,8 +512,10 @@ class SearchViewModel(
 
                                 currentState.copy(
                                     repositories = allRepos,
+                                    isLoading = allRepos.isEmpty(),
+                                    isLoadingMore = allRepos.isNotEmpty(),
                                     hasMorePages = paginatedRepos.hasMore,
-                                    totalCount = allRepos.size,
+                                    totalCount = allRepos.size.takeIf { it > 0 },
                                     errorMessage = null,
                                     passthroughAttempted = paginatedRepos.passthroughAttempted,
                                 )
@@ -520,7 +523,11 @@ class SearchViewModel(
                         }
 
                     _state.update {
-                        it.copy(isLoading = false, isLoadingMore = false)
+                        it.copy(
+                            isLoading = false,
+                            isLoadingMore = false,
+                            totalCount = it.repositories.size,
+                        )
                     }
                 } catch (e: RateLimitException) {
                     logger.debug("Rate limit exceeded: ${e.message}")
@@ -535,22 +542,38 @@ class SearchViewModel(
                         it.copy(
                             isLoading = false,
                             isLoadingMore = false,
+                            hasMorePages = false,
                             errorMessage = message,
                         )
                     }
                 } catch (e: CancellationException) {
                     logger.debug("Search cancelled (expected): ${e.message}")
                 } catch (e: Exception) {
-                    logger.error("Search failed: ${e.message}")
+                    logger.error("Search failed", e)
                     _state.update {
                         it.copy(
                             isLoading = false,
                             isLoadingMore = false,
-                            errorMessage = e.message ?: getString(Res.string.search_failed),
+                            // Otherwise the load-more check repeats the failed request without end.
+                            hasMorePages = false,
+                            errorMessage = e.toLoadErrorMessage(Res.string.search_failed),
                         )
                     }
                 }
             }
+    }
+
+    private fun cancelSearchAndClearResults() {
+        currentSearchJob?.cancel()
+        _state.update {
+            it.copy(
+                repositories = persistentListOf(),
+                isLoading = false,
+                isLoadingMore = false,
+                errorMessage = null,
+                totalCount = null,
+            )
+        }
     }
 
     fun onAction(action: SearchAction) {
@@ -594,28 +617,8 @@ class SearchViewModel(
                     )
                 }
 
-                if (action.query.isBlank()) {
-                    currentSearchJob?.cancel()
-                    _state.update {
-                        it.copy(
-                            repositories = persistentListOf(),
-                            isLoading = false,
-                            isLoadingMore = false,
-                            errorMessage = null,
-                            totalCount = null,
-                        )
-                    }
-                } else if (isEntirelyGithubUrls(action.query)) {
-                    currentSearchJob?.cancel()
-                    _state.update {
-                        it.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            errorMessage = null,
-                            repositories = persistentListOf(),
-                            totalCount = null,
-                        )
-                    }
+                if (action.query.isBlank() || isEntirelyGithubUrls(action.query)) {
+                    cancelSearchAndClearResults()
                 }
             }
 
@@ -705,14 +708,10 @@ class SearchViewModel(
             }
 
             SearchAction.OnClearClick -> {
+                cancelSearchAndClearResults()
                 _state.update {
                     it.copy(
                         query = "",
-                        repositories = persistentListOf(),
-                        isLoading = false,
-                        isLoadingMore = false,
-                        errorMessage = null,
-                        totalCount = null,
                         detectedLinks = persistentListOf(),
                     )
                 }
@@ -745,15 +744,11 @@ class SearchViewModel(
                                 ),
                             )
                         } else {
+                            cancelSearchAndClearResults()
                             _state.update {
                                 it.copy(
                                     query = clipText,
                                     detectedLinks = links,
-                                    repositories = persistentListOf(),
-                                    totalCount = null,
-                                    isLoading = false,
-                                    isLoadingMore = false,
-                                    errorMessage = null,
                                 )
                             }
                         }

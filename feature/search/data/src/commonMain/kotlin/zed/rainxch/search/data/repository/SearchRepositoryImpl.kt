@@ -13,16 +13,21 @@ import zed.rainxch.core.data.cache.CacheManager.CacheTtl.SEARCH_RESULTS
 import zed.rainxch.core.data.dto.GithubRepoSearchResponse
 import zed.rainxch.core.data.mappers.toSummary
 import zed.rainxch.core.data.network.BackendApiClient
+import zed.rainxch.core.data.network.BackgroundRequest
 import zed.rainxch.core.data.network.GitHubClientProvider
 import zed.rainxch.core.data.network.executeRequest
 import zed.rainxch.core.data.network.shouldFallbackToGithubOrRethrow
 import zed.rainxch.core.domain.model.account.github.GithubRepoSummary
 import zed.rainxch.core.domain.model.account.github.GithubUser
-import zed.rainxch.core.domain.model.error.RateLimitException
 import zed.rainxch.core.domain.model.repository.DiscoveryPlatform
 import zed.rainxch.core.domain.model.repository.PaginatedDiscoveryRepositories
+import zed.rainxch.core.domain.model.repository.RepositoryReference
+import zed.rainxch.core.domain.repository.RateLimitRepository
+import zed.rainxch.core.domain.utils.isLinuxInstaller
+import zed.rainxch.core.domain.utils.isWindowsInstaller
 import zed.rainxch.domain.model.ExploreResult
 import zed.rainxch.domain.model.ProgrammingLanguage
+import zed.rainxch.domain.model.SearchSource
 import zed.rainxch.domain.model.SortBy
 import zed.rainxch.domain.model.SortOrder
 import zed.rainxch.domain.repository.SearchRepository
@@ -33,12 +38,19 @@ class SearchRepositoryImpl(
     private val cacheManager: CacheManager,
     private val forgejoClientRegistry: zed.rainxch.core.data.network.ForgejoClientRegistry,
     private val tokenStore: zed.rainxch.core.data.data_source.TokenStore,
+    private val rateLimitRepository: RateLimitRepository,
 ) : SearchRepository {
     private val httpClient: HttpClient get() = clientProvider.client
 
     companion object {
         private const val PER_PAGE = 100
         private const val BACKEND_PAGE_SIZE = 20
+        private const val RELEASES_PER_CHECK = 5
+        private const val MAX_GITHUB_CHECKS = 10
+        private const val GITHUB_HITS_PAGE_SIZE = BACKEND_PAGE_SIZE + MAX_GITHUB_CHECKS
+        private const val GITHUB_HITS_TIMEOUT_MS = 4000L
+        private const val BACKEND_CHECK_TIMEOUT_MS = 3000L
+        private const val GITHUB_SEARCH_RESOURCE = "search"
     }
 
     private fun searchCacheKey(
@@ -59,6 +71,7 @@ class SearchRepositoryImpl(
         return "search:v2:$queryHash:${platform.name}:${language.name}:${sortBy.name}:${sortOrder.name}:page$page"
     }
 
+    @Suppress("TooGenericExceptionCaught")
     override fun searchRepositories(
         query: String,
         platform: DiscoveryPlatform,
@@ -66,11 +79,13 @@ class SearchRepositoryImpl(
         sortBy: SortBy,
         sortOrder: SortOrder,
         page: Int,
-        source: zed.rainxch.domain.model.SearchSource,
+        source: SearchSource,
     ): Flow<PaginatedDiscoveryRepositories> =
         channelFlow {
-            if (source is zed.rainxch.domain.model.SearchSource.Forgejo) {
-                forgejoSearch(source.host, query, page)
+            val link = forgeSearchLink(query, source)
+            val forgeHost = link?.source?.host ?: (source as? SearchSource.Forgejo)?.host
+            if (forgeHost != null) {
+                forgejoSearch(forgeHost, query, page, link)
                 return@channelFlow
             }
 
@@ -231,10 +246,15 @@ class SearchRepositoryImpl(
         host: String,
         query: String,
         page: Int,
+        link: RepositoryReference?,
     ) {
         val client = forgejoClientRegistry.clientFor(host)
-        val result = client.searchRepositories(query = query, page = page, limit = PER_PAGE)
-        val repos = result.getOrNull()?.data.orEmpty()
+        val repos =
+            if (link != null) {
+                listOfNotNull(client.getRepository(link.owner, link.repo).getOrNullIfNotFound())
+            } else {
+                client.searchRepositories(query = query, page = page, limit = PER_PAGE).getOrThrow().data
+            }
         val summaries =
             repos.map { repo ->
                 GithubRepoSummary(
@@ -266,10 +286,10 @@ class SearchRepositoryImpl(
         send(
             PaginatedDiscoveryRepositories(
                 repos = summaries,
-                hasMore = repos.size >= PER_PAGE,
+                hasMore = link == null && repos.size >= PER_PAGE,
                 nextPageIndex = page + 1,
                 totalCount = null,
-                passthroughAttempted = false,
+                passthroughAttempted = link != null,
             ),
         )
     }
@@ -375,9 +395,11 @@ class SearchRepositoryImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            null
-        }
-    }
+                            null
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
 
     private fun buildSearchQuery(
         userQuery: String,
