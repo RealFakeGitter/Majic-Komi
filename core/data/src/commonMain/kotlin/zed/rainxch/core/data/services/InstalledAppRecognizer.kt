@@ -304,7 +304,6 @@ class InstalledAppRecognizer(
                 }
 
                 Outcome.DefinitiveNoMatch, Outcome.Transient, null -> {
-                    Unit
                 }
             }
             if (pause || outcome == Outcome.Transient) break
