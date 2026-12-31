@@ -8,6 +8,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import zed.rainxch.core.data.cache.CacheManager
 import zed.rainxch.core.data.cache.CacheManager.CacheTtl.SEARCH_RESULTS
 import zed.rainxch.core.data.dto.GithubRepoSearchResponse
@@ -31,6 +37,15 @@ import zed.rainxch.domain.model.SearchSource
 import zed.rainxch.domain.model.SortBy
 import zed.rainxch.domain.model.SortOrder
 import zed.rainxch.domain.repository.SearchRepository
+import zed.rainxch.search.data.dto.AssetNetworkModel
+import zed.rainxch.search.data.dto.GithubReleaseNetworkModel
+import zed.rainxch.search.data.utils.LruCache
+import zed.rainxch.search.data.utils.buildGithubSearchQuery
+import zed.rainxch.search.data.utils.firstInstallablePage
+import zed.rainxch.search.data.utils.getOrNullIfNotFound
+import zed.rainxch.search.data.utils.installerCandidates
+import zed.rainxch.search.data.utils.needsGithubHits
+import zed.rainxch.search.data.utils.withGithubHits
 
 class SearchRepositoryImpl(
     private val clientProvider: GitHubClientProvider,
