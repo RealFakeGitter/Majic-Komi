@@ -546,6 +546,23 @@ class DesktopDownloader(
             File(dir, safeName).delete()
         }
 
+    override suspend fun moveToArchivesDir(
+        filePath: String,
+        originalName: String,
+    ): String =
+        withContext(Dispatchers.IO) {
+            val dir = File(files.archivesDir(pickedArchivesDir()))
+            // Different repo-scoped downloads can share a release name once saved.
+            archiveMoveLock.withLock {
+                val target =
+                    generateSequence(0) { it + 1 }
+                        .map { copy -> File(dir, AssetFileName.readable(originalName, copy)) }
+                        .first { !it.exists() }
+                Files.move(File(filePath).toPath(), target.toPath())
+                target.absolutePath
+            }
+        }
+
     override suspend fun cancelDownload(fileName: String): Boolean =
         withContext(Dispatchers.IO) {
             val ids = idsByName.remove(fileName)?.toList().orEmpty()

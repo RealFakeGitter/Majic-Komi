@@ -26,6 +26,11 @@ interface Downloader {
 
     suspend fun deleteDownloadedFile(fileName: String): Boolean = false
 
+    suspend fun moveToArchivesDir(
+        filePath: String,
+        originalName: String,
+    ): String = filePath
+
     suspend fun cancelDownload(fileName: String): Boolean
 
     suspend fun discardPartial(fileName: String): Boolean
