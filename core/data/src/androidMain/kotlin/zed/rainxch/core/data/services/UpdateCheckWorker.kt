@@ -84,21 +84,30 @@ class UpdateCheckWorker(
                 Logger.w { "UpdateCheckWorker: Sync had issues: ${syncResult.exceptionOrNull()?.message}" }
             }
 
-            installedAppsRepository.checkAllForUpdates()
             runCatching { installedAppRecognizer.recognizeInstalledApps() }
                 .onFailure { Logger.w(it) { "UpdateCheckWorker: installed app recognition failed" } }
 
-            val appsWithUpdates = installedAppsRepository.getAppsWithUpdates().first()
-
-            if (appsWithUpdates.isNotEmpty()) {
-                val autoUpdateEnabled = tweaksRepository.getAutoUpdateEnabled().first()
-                val installerType = tweaksRepository.getInstallerType().first()
-
-                val isSilentBackend = installerType == InstallerType.SHIZUKU || installerType == InstallerType.DHIZUKU
-                if (autoUpdateEnabled && isSilentBackend) {
-                    Logger.i {
-                        "UpdateCheckWorker: Auto-update enabled with $installerType, scheduling AutoUpdateWorker for ${appsWithUpdates.size} apps"
-                    }
+            val reporter = diagnosticReporter()
+            val outcome =
+                awaitUpdateCheckWithQueuedBudget(
+                    handle =
+                        updateTasks
+                            .checkAll(demand = TaskDemand.NormalProgress, userInitiated = false),
+                    reporter = reporter,
+                )
+            val appsWithUpdates =
+                installedAppsRepository
+                    .getAppsWithUpdates()
+                    .first()
+                    .filter { it.hasActualUpdate() && !it.isRecheckPending && !isPackageArchived(it.packageName) }
+            val needsRetry =
+                outcome == null ||
+                    shouldRetryUpdateCheck(outcome)
+            if (needsRetry) {
+                Logger.w {
+                    "UpdateCheckWorker: Check produced no usable completions " +
+                        "(timedOut=${outcome == null}, knownUpdates=${appsWithUpdates.size})"
+                }
                 if (appsWithUpdates.isEmpty()) {
                     val retrying = runAttemptCount < MAX_RETRY_ATTEMPTS
                     if (retrying && hasCooldownFailure(outcome)) {
@@ -120,9 +129,9 @@ class UpdateCheckWorker(
                     }
                     return if (retrying) {
                         Result.retry()
-                } else {
+                    } else {
                         Result.failure()
-                }
+                    }
                 }
             }
 
@@ -190,8 +199,8 @@ class UpdateCheckWorker(
                     summary.completed == 0 &&
                     summary.results.any { result ->
                         (result.outcome as? TaskOutcome.Failed)?.error?.code == FailureCode.CooldownActive
-        }
-    }
+                    }
+            }
 
             TaskOutcome.Cancelled, null -> {
                 false
@@ -217,7 +226,7 @@ class UpdateCheckWorker(
             throw e
         } catch (e: Exception) {
             Logger.w { "UpdateCheckWorker: Orphaned session cleanup failed: ${e.message}" }
-            }
+        }
     }
 
     private suspend fun isPackageArchived(packageName: String): Boolean =
@@ -227,7 +236,7 @@ class UpdateCheckWorker(
             throw e
         } catch (_: Exception) {
             false
-            }
+        }
 
     private suspend fun dispatchDetectedUpdates(appsWithUpdates: List<zed.rainxch.core.domain.model.installation.InstalledApp>) {
         val installerType = tweaksRepository.getInstallerType().first()
@@ -248,7 +257,7 @@ class UpdateCheckWorker(
                     Logger.i {
                         "UpdateCheckWorker: Auto-update enabled with $installerType, " +
                             "scheduling AutoUpdateWorker for ${autoUpdatable.size} apps"
-                }
+                    }
                     UpdateScheduler.scheduleAutoUpdate(applicationContext, allowMetered = allowMetered)
                 }
             }
@@ -258,7 +267,7 @@ class UpdateCheckWorker(
                     appsWithUpdates.partition { app ->
                         !app.isRebuiltUpdate &&
                             applicationContext.ownsUnattendedUpdateFor(app.packageName)
-            }
+                    }
                 showUpdateNotification(if (waitsForWifi) appsWithUpdates else notifyUpdates)
                 if (ownedAutoUpdatable.isNotEmpty()) {
                     Logger.i {

@@ -3,6 +3,7 @@ package zed.rainxch.core.data.mappers
 import zed.rainxch.core.data.dto.ReleaseNetwork
 import zed.rainxch.core.data.local.db.entities.InstalledAppEntity
 import zed.rainxch.core.domain.model.account.github.GithubRelease
+import zed.rainxch.core.domain.model.account.github.isEffectivelyPreRelease
 import zed.rainxch.core.domain.utils.VersionMath
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
@@ -44,3 +45,11 @@ internal fun List<GithubRelease>.predatesStoredLatest(
         }
     return app.sourceHost == null && storedIsRecent && (endsBeforeStored || lacksStoredAsset)
 }
+
+fun List<ReleaseNetwork>.toReleaseWindow(includePreReleases: Boolean): List<GithubRelease> =
+    asSequence()
+        .filter { it.draft != true }
+        .sortedByDescending { it.publishedAt ?: it.createdAt ?: "" }
+        .map { it.toDomain() }
+        .filter { includePreReleases || !it.isEffectivelyPreRelease() }
+        .toList()

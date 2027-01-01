@@ -3,58 +3,50 @@
 package zed.rainxch.core.data.network.interceptor
 
 import co.touchlab.kermit.Logger
-import io.ktor.client.HttpClient
-import io.ktor.client.plugins.HttpClientPlugin
-import io.ktor.client.statement.HttpReceivePipeline
-import io.ktor.client.statement.request
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.http.Headers
-import io.ktor.util.AttributeKey
+import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.currentCoroutineContext
-import zed.rainxch.core.data.network.BACKGROUND_HEADER
-import zed.rainxch.core.data.network.BackgroundRequest
+import zed.rainxch.core.data.network.isBackgroundRequestActive
 import zed.rainxch.core.domain.model.error.RateLimitException
 import zed.rainxch.core.domain.model.error.RateLimitInfo
 import zed.rainxch.core.domain.repository.RateLimitRepository
-import io.ktor.client.plugins.api.createClientPlugin
-import io.ktor.http.HttpHeaders
 
 private const val HTTP_FORBIDDEN = 403
 private const val HTTP_TOO_MANY_REQUESTS = 429
 private const val GITHUB_API_HOST = "api.github.com"
 
 class RateLimitInterceptorConfig {
-        var rateLimitRepository: RateLimitRepository? = null
-    }
+    var rateLimitRepository: RateLimitRepository? = null
+}
 
 val RateLimitInterceptor =
     createClientPlugin("RateLimitInterceptor", ::RateLimitInterceptorConfig) {
         val rateLimitRepository =
             requireNotNull(pluginConfig.rateLimitRepository) {
-                        "RateLimitRepository must be provided"
-        }
-
-        override fun install(
-            plugin: RateLimitInterceptor,
-            scope: HttpClient,
-        ) {
-            scope.receivePipeline.intercept(HttpReceivePipeline.State) {
-                val response = subject
-
-                parseRateLimitFromHeaders(response.headers)?.let { rateLimitInfo ->
-                    val isErrorResponse = response.status.value == 403 || response.status.value == 429
-                    val isBackground =
-                        currentCoroutineContext()[BackgroundRequest] != null ||
-                            response.call.request.headers[BACKGROUND_HEADER] == "1"
-                    plugin.rateLimitRepository.updateRateLimit(
-                        rateLimitInfo = rateLimitInfo,
-                        notifyExhausted = !isBackground && isErrorResponse && rateLimitInfo.isExhausted,
-                    )
+                "RateLimitRepository must be provided"
+            }
+        onResponse { response ->
+            val requestHost = response.call.request.url.host
+            if (!requestHost.equals(GITHUB_API_HOST, ignoreCase = true)) return@onResponse
+            val statusCode = response.status.value
+            val isErrorResponse = statusCode == HTTP_FORBIDDEN || statusCode == HTTP_TOO_MANY_REQUESTS
+            parseRateLimitFromHeaders(response.headers, statusCode)?.let { rateLimitInfo ->
+                val isBackground = currentCoroutineContext().isBackgroundRequestActive()
+                val rateLimitedError =
+                    statusCode == HTTP_TOO_MANY_REQUESTS ||
+                        rateLimitInfo.isExhausted ||
+                        rateLimitInfo.retryAfterHeader != null
+                rateLimitRepository.updateRateLimit(
+                    rateLimitInfo = rateLimitInfo,
+                    notifyExhausted = isErrorResponse && rateLimitedError && !isBackground,
+                )
                 if (isErrorResponse && rateLimitedError) {
-                        throw RateLimitException(rateLimitInfo)
-                    }
+                    throw RateLimitException(rateLimitInfo)
                 }
             }
         }
+    }
 
 @Suppress("ReturnCount", "TooGenericExceptionCaught")
 internal fun parseRateLimitFromHeaders(
@@ -65,7 +57,7 @@ internal fun parseRateLimitFromHeaders(
         val retryAfterHeader = headers[HttpHeaders.RetryAfter]?.trim()?.takeIf { it.isNotEmpty() }
         val retryAfterSeconds = retryAfterHeader?.toLongOrNull()
         val serverDateHeader = headers[HttpHeaders.Date]?.trim()?.takeIf { it.isNotEmpty() }
-                val resource = headers["X-RateLimit-Resource"] ?: "core"
+        val resource = headers["X-RateLimit-Resource"] ?: "core"
         val limit = headers["X-RateLimit-Limit"]?.toIntOrNull()
         val remaining = headers["X-RateLimit-Remaining"]?.toIntOrNull()
         val reset = headers["X-RateLimit-Reset"]?.toLongOrNull()
@@ -88,7 +80,7 @@ internal fun parseRateLimitFromHeaders(
         } else {
             null
         }
-            } catch (e: Exception) {
-                Logger.e(e) { "Failed to parse rate limit headers" }
-                null
-            }
+    } catch (e: Exception) {
+        Logger.e(e) { "Failed to parse rate limit headers" }
+        null
+    }
