@@ -393,7 +393,7 @@ val coreModule =
 
         single<DigestVerifier> {
             StreamDigestVerifier
-    }
+        }
     }
 
 val networkModule =
@@ -437,7 +437,7 @@ val networkModule =
             DiscoveryClientProvider(
                 proxyConfigFlow = ProxyManager.configFlow(ProxyScope.DISCOVERY),
             )
-            }
+        }
 
         // A factory, because the client changes with the proxy. Singletons take the provider instead.
         factory<HttpClient>(qualifier = named("test")) {

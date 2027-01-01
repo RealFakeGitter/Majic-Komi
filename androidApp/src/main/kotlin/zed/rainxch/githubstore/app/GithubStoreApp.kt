@@ -155,8 +155,8 @@ class GithubStoreApp : Application() {
                 get<InstalledAppRecognizer>().recognizeInstalledApps()
             }.onFailure {
                 logger.warn("$it - Installed app recognition failed")
+            }
         }
-    }
     }
 
     private fun scheduleSigningSeedSync() {

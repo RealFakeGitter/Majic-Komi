@@ -30,9 +30,6 @@ import zed.rainxch.core.domain.system.FileLocationsProvider
 import zed.rainxch.core.domain.utils.AssetFileName
 import java.io.File
 import java.nio.file.Files
-import co.touchlab.kermit.Logger
-import zed.rainxch.core.data.download.PartialNaming
-import java.util.UUID
 
 @Suppress("LongParameterList")
 class DesktopDownloader(
@@ -50,7 +47,7 @@ class DesktopDownloader(
     proxyConfigFlow: StateFlow<ProxyConfig?>? = null,
     proxyConfigProvider: () -> ProxyConfig = {
         ProxyManager.currentConfig(ProxyScope.DOWNLOAD)
-                                },
+    },
     downloadClientFactory: ((ProxyConfig) -> OkHttpClient)? = null,
     private val pickedArchivesDir: suspend () -> String? = { null },
 ) : BaseOkHttpDownloader(
@@ -66,7 +63,7 @@ class DesktopDownloader(
         proxyConfigFlow = proxyConfigFlow,
         proxyConfigProvider = proxyConfigProvider,
         downloadClientFactory = downloadClientFactory,
-                ) {
+    ) {
     private val archiveMoveLock = Mutex()
 
     override suspend fun resolveAttemptTargetDir(
@@ -84,14 +81,14 @@ class DesktopDownloader(
 
                 targetResolver != null -> {
                     targetResolver.resolveForNewDownload()
-    }
+                }
 
                 else -> {
                     val dir = File(files.userDownloadsDir())
                     if (!dir.exists()) dir.mkdirs()
                     return ResolvedDownloadTarget(dir = dir)
-    }
-        }
+                }
+            }
         val status =
             targetResolver?.verifyWritable(snapshot)
                 ?: DefaultDownloadTargetResolver.defaultDirectoryProbe(File(snapshot.directoryPath))
@@ -117,36 +114,6 @@ class DesktopDownloader(
 
     override fun defaultSaveDirectory(): File = File(files.userDownloadsDir())
 
-    override suspend fun moveToArchivesDir(
-        filePath: String,
-        originalName: String,
-    ): String =
-        withContext(Dispatchers.IO) {
-            val rawName =
-                suggestedFileName?.takeIf { it.isNotBlank() }
-                    ?: url
-                        .substringAfterLast('/')
-                        .substringBefore('?')
-                        .substringBefore('#')
-                        .ifBlank { "asset-${UUID.randomUUID()}" }
-            val safeName = rawName.substringAfterLast('/').substringAfterLast('\\')
-            require(safeName.isNotBlank() && safeName != "." && safeName != "..") {
-                "Invalid file name: $rawName"
-            }
-
-            val file = File(files.userDownloadsDir(), safeName)
-            Logger.d { "saveToFile downloading file..." }
-            download(url, suggestedFileName).collect { }
-
-            file.absolutePath
-        }
-
-    override suspend fun getDownloadedFilePath(fileName: String): String? =
-        withContext(Dispatchers.IO) {
-            val file = File(files.userDownloadsDir(), fileName)
-            if (file.exists() && file.length() > 0) file.absolutePath else null
-        }
-
     override suspend fun deleteDownloadedFile(fileName: String): Boolean =
         withContext(Dispatchers.IO) {
             val dir = File(files.userDownloadsDir())
@@ -155,38 +122,21 @@ class DesktopDownloader(
             File(dir, safeName).delete()
         }
 
-    override suspend fun cancelDownload(fileName: String): Boolean =
+    override suspend fun moveToArchivesDir(
+        filePath: String,
+        originalName: String,
+    ): String =
         withContext(Dispatchers.IO) {
-            val ids = idsByName.remove(fileName)?.toList().orEmpty()
-            if (ids.isEmpty()) return@withContext false
-
-            for (id in ids) {
-                cancelRequested.add(id)
-                activeDownloads.remove(id)?.takeIf { !it.isCanceled() }?.cancel()
-            }
-            true
-        }
-
-    override suspend fun discardPartial(fileName: String): Boolean =
-        withContext(Dispatchers.IO) {
-            cancelDownload(fileName)
-
-            val dir = File(files.userDownloadsDir())
-            val lock = nameLocks[fileName]
-            if (lock == null) {
-                deletePartialPair(dir, fileName)
-            } else {
-                lock.withLock { deletePartialPair(dir, fileName) }
+            val dir = File(files.archivesDir(pickedArchivesDir()))
+            if (!dir.exists()) dir.mkdirs()
+            // Different repo-scoped downloads can share a release name once saved.
+            archiveMoveLock.withLock {
+                val target =
+                    generateSequence(0) { it + 1 }
+                        .map { copy -> File(dir, AssetFileName.readable(originalName, copy)) }
+                        .first { !it.exists() }
+                Files.move(File(filePath).toPath(), target.toPath())
+                target.absolutePath
             }
         }
-
-    private fun deletePartialPair(
-        dir: File,
-        safeName: String,
-    ): Boolean {
-        val partRemoved = File(dir, PartialNaming.part(safeName)).delete()
-        val metaRemoved = File(dir, PartialNaming.meta(safeName)).delete()
-        return partRemoved || metaRemoved
-    }
-    }
 }

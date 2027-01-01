@@ -187,14 +187,14 @@ class SearchViewModel(
             browseFilterStore.platform.collect { p ->
                 if (p == _state.value.selectedSearchPlatform) return@collect
                 if (isSceneVisible) {
-                onAction(SearchAction.OnPlatformTypeSelected(p))
+                    onAction(SearchAction.OnPlatformTypeSelected(p))
                 } else {
                     _state.update { it.copy(selectedSearchPlatform = p) }
                     pendingPlatformDirty = true
                     sceneRegistry?.markDirty(SceneSlot.SearchTab)
+                }
             }
         }
-    }
     }
 
     private fun observeSeenRepos() {
@@ -984,42 +984,42 @@ class SearchViewModel(
                     )
                 }
 
-            try {
-                val exploreResult =
-                    searchRepository.exploreFromGithub(
-                        query = query,
-                        platform = platformUi,
-                        page = explorePage,
-                    )
-                val existingCount = _state.value.repositories.size
-                exploreLog.debug(
-                    "response: items=${exploreResult.repos.size} " +
-                        "returnedPage=${exploreResult.page} hasMore=${exploreResult.hasMore} " +
-                        "existingVisible=$existingCount",
-                )
-
-                val before = _state.value.repositories.size
-                if (exploreResult.repos.isNotEmpty()) {
-                    appendExploreResults(exploreResult.repos)
-                }
-                val added = _state.value.repositories.size - before
-                val dupes = exploreResult.repos.size - added
-
-                if (exploreResult.hasMore) {
-                    explorePage++
+                try {
+                    val exploreResult =
+                        searchRepository.exploreFromGithub(
+                            query = query,
+                            platform = platformUi,
+                            page = explorePage,
+                        )
+                    val existingCount = _state.value.repositories.size
                     exploreLog.debug(
-                        "-> IDLE: appended=$added dupes=$dupes nextPage=$explorePage",
+                        "response: items=${exploreResult.repos.size} " +
+                            "returnedPage=${exploreResult.page} hasMore=${exploreResult.hasMore} " +
+                            "existingVisible=$existingCount",
                     )
-                    _state.update { it.copy(exploreStatus = SearchState.ExploreStatus.IDLE) }
-                } else {
-                    exploreLog.debug(
-                        "-> EXHAUSTED: appended=$added dupes=$dupes " +
-                            "rawItems=${exploreResult.repos.size}",
-                    )
-                    _state.update { it.copy(exploreStatus = SearchState.ExploreStatus.EXHAUSTED) }
-                }
-            } catch (e: CancellationException) {
-                throw e
+
+                    val before = _state.value.repositories.size
+                    if (exploreResult.repos.isNotEmpty()) {
+                        appendExploreResults(exploreResult.repos)
+                    }
+                    val added = _state.value.repositories.size - before
+                    val dupes = exploreResult.repos.size - added
+
+                    if (exploreResult.hasMore) {
+                        explorePage++
+                        exploreLog.debug(
+                            "-> IDLE: appended=$added dupes=$dupes nextPage=$explorePage",
+                        )
+                        _state.update { it.copy(exploreStatus = SearchState.ExploreStatus.IDLE) }
+                    } else {
+                        exploreLog.debug(
+                            "-> EXHAUSTED: appended=$added dupes=$dupes " +
+                                "rawItems=${exploreResult.repos.size}",
+                        )
+                        _state.update { it.copy(exploreStatus = SearchState.ExploreStatus.EXHAUSTED) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: GatewayAccessDeniedException) {
                     exploreLog.warn("blocked by gateway: ${e.failureCode.wireName}")
                     accessNoticeCreatedGen = gatewayStatusObserver?.statusFlow?.value?.networkGeneration ?: 0L
@@ -1029,12 +1029,12 @@ class SearchViewModel(
                             accessNotice = e.notice,
                         )
                     }
-            } catch (e: Exception) {
-                exploreLog.error("failed: ${e::class.simpleName}: ${e.message}", e)
-                _state.update { it.copy(exploreStatus = SearchState.ExploreStatus.IDLE) }
-                _events.send(SearchEvent.OnMessage(getString(Res.string.explore_error)))
+                } catch (e: Exception) {
+                    exploreLog.error("failed: ${e::class.simpleName}: ${e.message}", e)
+                    _state.update { it.copy(exploreStatus = SearchState.ExploreStatus.IDLE) }
+                    _events.send(SearchEvent.OnMessage(getString(Res.string.explore_error)))
+                }
             }
-        }
     }
 
     private suspend fun appendExploreResults(newRepos: List<GithubRepoSummary>) {
@@ -1161,8 +1161,8 @@ class SearchViewModel(
                         current.exploreStatus
                     },
             )
+        }
     }
-}
 
     override fun onCleared() {
         sceneRegistration?.unregister()

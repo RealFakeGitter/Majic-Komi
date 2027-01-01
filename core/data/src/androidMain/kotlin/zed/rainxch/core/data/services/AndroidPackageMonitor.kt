@@ -31,7 +31,7 @@ class AndroidPackageMonitor(
                         packageName = packageName,
                         flags = signingFlagsCompat(),
                         includeArchived = true,
-                        )
+                    )
                 val versionCode = PackageInfoCompat.getLongVersionCode(packageInfo)
 
                 val signingFingerprint = SigningFingerprint.fromPackageInfo(packageInfo)
@@ -56,8 +56,12 @@ class AndroidPackageMonitor(
                     versionCode = versionCode,
                     isInstalled = true,
                     signingFingerprint = signingFingerprint,
-                    apkPath = packageInfo.applicationInfo?.sourceDir,
+                    lastUpdateTime = packageInfo.lastUpdateTime,
+                    apkPath = apkPath,
                     installerPackageName = resolveInstallerPackageName(packageName),
+                    apkSizeBytes = apkSizeBytes,
+                    isSplitApk = isSplitApk,
+                    isArchived = isArchived,
                 )
             }.getOrElse { e ->
                 // null means ONLY "positively not installed" (NameNotFoundException). Any other
@@ -110,7 +114,7 @@ class AndroidPackageMonitor(
 
     override suspend fun getInstalledSigningFingerprints(): Map<String, String> =
         withContext(Dispatchers.IO) {
-        runCatching {
+            runCatching {
                 val flags =
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         GET_SIGNING_CERTIFICATES.toLong()

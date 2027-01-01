@@ -216,44 +216,44 @@ fun LazyListScope.header(
             if (reserveInstallSlot) {
                 Box(modifier = Modifier.fillMaxWidth().height(InstallSlotHeight))
             } else {
-            val canInspectApk = state.installedApp?.isReallyInstalled() == true
+                val canInspectApk = state.installedApp?.isReallyInstalled() == true
 
-            val coachmarkActive =
-                state.isApkInspectCoachmarkPending &&
-                    canInspectApk &&
-                    !state.isDownloading &&
-                    !state.isInstalling &&
-                    state.downloadStage == DownloadStage.IDLE &&
-                    !state.isApkInspectSheetVisible
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
+                val coachmarkActive =
+                    state.isApkInspectCoachmarkPending &&
+                        canInspectApk &&
+                        !state.isDownloading &&
+                        !state.isInstalling &&
+                        state.downloadStage == DownloadStage.IDLE &&
+                        !state.isApkInspectSheetVisible
+                Box(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SmartInstallButton(
-                        isDownloading = state.isDownloading,
-                        isInstalling = state.isInstalling,
-                        progress = state.downloadProgressPercent,
-                        primaryAsset = state.primaryAsset,
-                        state = state,
-                        onAction = onAction,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (canInspectApk) {
-                        InspectApkButton(
-                            showCoachmark = coachmarkActive,
-                            onClick = { onAction(DetailsAction.OnInspectApk) },
-                            onCoachmarkDismiss = {
-                                onAction(DetailsAction.OnAcknowledgeApkInspectCoachmark)
-                            },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SmartInstallButton(
+                            isDownloading = state.isDownloading,
+                            isInstalling = state.isInstalling,
+                            progress = state.downloadProgressPercent,
+                            primaryAsset = state.primaryAsset,
+                            state = state,
+                            onAction = onAction,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (canInspectApk) {
+                            InspectApkButton(
+                                showCoachmark = coachmarkActive,
+                                onClick = { onAction(DetailsAction.OnInspectApk) },
+                                onCoachmarkDismiss = {
+                                    onAction(DetailsAction.OnAcknowledgeApkInspectCoachmark)
+                                },
+                            )
+                        }
                     }
                 }
             }
-        }
         }
 
         val deviceBuildTarget = state.deviceBuildTarget

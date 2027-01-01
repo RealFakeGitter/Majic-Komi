@@ -49,9 +49,19 @@ import zed.rainxch.domain.model.SearchSource
 import zed.rainxch.domain.model.SortBy
 import zed.rainxch.domain.model.SortOrder
 import zed.rainxch.domain.repository.SearchRepository
-import zed.rainxch.core.domain.model.error.RateLimitException
+import zed.rainxch.search.data.dto.AssetNetworkModel
+import zed.rainxch.search.data.dto.GithubReleaseNetworkModel
+import zed.rainxch.search.data.utils.CachedReleaseCheck
+import zed.rainxch.search.data.utils.buildGithubSearchQuery
+import zed.rainxch.search.data.utils.firstInstallablePage
 import zed.rainxch.search.data.utils.getOrNullIfNotFound
 import zed.rainxch.search.data.utils.installerCandidates
+import zed.rainxch.search.data.utils.mayHoldWindowsApp
+import zed.rainxch.search.data.utils.needsGithubHits
+import zed.rainxch.search.data.utils.releaseCheckKey
+import zed.rainxch.search.data.utils.withGithubHits
+import io.ktor.client.request.header
+import zed.rainxch.core.data.dto.GithubRepoNetworkModel
 
 @Suppress("LargeClass", "LongParameterList")
 class SearchRepositoryImpl(
@@ -64,30 +74,29 @@ class SearchRepositoryImpl(
     private val rateLimitRepository: RateLimitRepository? = null,
 ) : SearchRepository {
     private val httpClient: HttpClient get() = clientProvider.client
+    private val networkRunner = GatewayNetworkRunner(gateway)
+    private val releaseCheckCache = LruCache<String, CachedReleaseCheck>(maxSize = 500)
+    private val loadedFallbackPage = LruCache<String, GithubRepoSearchResponse>(maxSize = 1)
+    private val cacheMutex = Mutex()
+    private var lastCredentialKey: String? = null
+    private val searchCacheKeysByCredential = mutableMapOf<String, MutableSet<String>>()
 
     companion object {
         private const val OWNER = "SearchRepository"
         private const val PER_PAGE = 100
+        private const val PER_CHECK_TIMEOUT_MS = 4000L
+        private const val BACKEND_CHECK_TIMEOUT_MS = 3000L
+        private const val RELEASES_PER_CHECK = 5
         private const val BACKEND_PAGE_SIZE = 20
         private const val MAX_FALLBACK_CANDIDATES = 20
         private const val FALLBACK_STEPS_PER_PAGE = PER_PAGE / MAX_FALLBACK_CANDIDATES
 
-    private fun searchCacheKey(
-        query: String,
-        platform: DiscoveryPlatform,
-        language: ProgrammingLanguage,
-        sortBy: SortBy,
-        sortOrder: SortOrder,
-        page: Int,
-    ): String {
-        val queryHash =
-            query
-                .trim()
-                .lowercase()
-                .hashCode()
-                .toUInt()
-                .toString(16)
-        return "search:v2:$queryHash:${platform.name}:${language.name}:${sortBy.name}:${sortOrder.name}:page$page"
+        // GitHub answers no search beyond its first 1,000 results, whatever the total says.
+        private const val MAX_GITHUB_RESULTS = 1000
+        private const val MAX_GITHUB_CHECKS = 10
+        private const val GITHUB_HITS_PAGE_SIZE = BACKEND_PAGE_SIZE + MAX_GITHUB_CHECKS
+        private const val GITHUB_HITS_TIMEOUT_MS = 4000L
+        private const val GITHUB_SEARCH_RESOURCE = "search"
     }
 
     @Suppress("TooGenericExceptionCaught", "LongMethod", "CyclomaticComplexMethod")
@@ -161,61 +170,32 @@ class SearchRepositoryImpl(
                 return@channelFlow
             }
 
-            if (query.isNotBlank()) {
-                val githubResult =
-                    try {
-                        searchGithubDirect(query, platform, language, sortBy, sortOrder, page)
-                    } catch (e: RateLimitException) {
-                        null
-                    }
-                if (githubResult != null) {
-                    if (githubResult.repos.isNotEmpty()) {
-                        cacheManager.put(cacheKey, githubResult, SEARCH_RESULTS)
-                    }
-                    send(githubResult.prepend(privateMatches))
-                    return@channelFlow
-                }
-
-                val backendFallback =
-                    try {
-                        tryBackendSearch(query, platform, sortBy, page)
-                    } catch (e: RateLimitException) {
-                        null
-                    }
-                val fallback =
-                    backendFallback
-                        ?: PaginatedDiscoveryRepositories(
-                            repos = emptyList(),
-                            hasMore = false,
-                            nextPageIndex = page,
-                        )
-                send(fallback.prepend(privateMatches))
+            if (page > 1 || !backendResult.needsGithubHits(query, BACKEND_PAGE_SIZE)) {
+                val combined = backendResult.prepend(privateMatches.repos)
+                if (privateMatches.isComplete) cacheManager.put(cacheKey, combined, SEARCH_RESULTS)
+                send(combined)
                 return@channelFlow
             }
 
-            val backendResult = tryBackendSearch(query, platform, sortBy, page)
-            val needsGithubSupplement =
-                backendResult == null || backendResult.repos.size < BACKEND_PAGE_SIZE
+            send(backendResult.prepend(privateMatches.repos))
 
-            if (!needsGithubSupplement) {
-                cacheManager.put(cacheKey, backendResult, SEARCH_RESULTS)
-                send(backendResult.prepend(privateMatches))
-                return@channelFlow
-            }
-
-            val githubResult =
-                try {
-                    searchGithubDirect(query, platform, language, sortBy, sortOrder, page)
-                } catch (e: RateLimitException) {
-                    if (backendResult == null) throw e
-                    null
-                }
-
-            val combined = combineResults(backendResult, githubResult, page)
-            if (combined.repos.isNotEmpty()) {
+            val searchQuery = buildGithubSearchQuery(query, language.queryValue)
+            val signedIn = isSignedIn()
+            val candidates = findGithubCandidates(searchQuery, backendResult.repos, sortBy, sortOrder, signedIn)
+            val hits =
+                verifyBatch(
+                    items = candidates.orEmpty(),
+                    searchPlatform = platform,
+                    signedIn = signedIn,
+                    credentialGeneration = credentialGeneration,
+                    viaBackend = true,
+                )
+            // Only the new hits: resending the index page would undo favourite and star changes made meanwhile.
+            if (hits.repos.isNotEmpty()) send(backendResult.copy(repos = hits.repos))
+            if (candidates != null && hits.isComplete && privateMatches.isComplete) {
+                val combined = backendResult.withGithubHits(hits.repos).prepend(privateMatches.repos)
                 cacheManager.put(cacheKey, combined, SEARCH_RESULTS)
             }
-            send(combined.prepend(privateMatches))
         }.flowOn(Dispatchers.IO)
 
     private fun combineResults(
@@ -315,19 +295,24 @@ class SearchRepositoryImpl(
                         isSignedInOverride = true,
                     ) {
                         httpClient.executeRequest<GithubRepoSearchResponse> {
-                        get("/search/repositories") {
-                            parameter("q", q)
-                            parameter("per_page", 20)
-                        }
+                            get("/search/repositories") {
+                                parameter("q", q)
+                                parameter("per_page", 20)
+                            }
                         }
                     }.getOrNull() ?: return CheckedRepos(emptyList(), isComplete = false)
 
-            response.items.filter { it.private }.map { it.toSummary() }
+            val privateItems = response.items.filter { it.private }
+            if (platform == DiscoveryPlatform.All) {
+                CheckedRepos(privateItems.map { it.toSummary() })
+            } else {
+                verifyBatch(privateItems, platform, signedIn = true, credentialGeneration = credentialGeneration)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             CheckedRepos(emptyList(), isComplete = false)
-    }
+        }
     }
 
     @Suppress("LongMethod")
@@ -451,13 +436,13 @@ class SearchRepositoryImpl(
                 userInitiated = page == 1,
                 hasNextHop = signedIn,
             ) {
-            backendApiClient.search(
-                query = query,
-                platform = platformSlug,
-                sort = sort,
-                limit = BACKEND_PAGE_SIZE,
-                offset = offset,
-            )
+                backendApiClient.search(
+                    query = query,
+                    platform = platformSlug,
+                    sort = sort,
+                    limit = BACKEND_PAGE_SIZE,
+                    offset = offset,
+                )
             }
 
         return result.fold(
@@ -482,39 +467,94 @@ class SearchRepositoryImpl(
         )
     }
 
-    private suspend fun searchGithubDirect(
+    @Suppress("LongMethod", "LongParameterList", "ReturnCount")
+    private suspend fun kotlinx.coroutines.channels.ProducerScope<PaginatedDiscoveryRepositories>.fallbackGithubSearch(
         query: String,
         platform: DiscoveryPlatform,
         language: ProgrammingLanguage,
         sortBy: SortBy,
         sortOrder: SortOrder,
         page: Int,
-    ): PaginatedDiscoveryRepositories? {
-        val searchQuery = buildSearchQuery(query, language)
-        val sort = sortBy.toGithubSortParam()
-        val order = sortOrder.toGithubParam()
+        cacheKey: String,
+        privateMatches: CheckedRepos,
+        credentialGeneration: String,
+    ) {
+        // Sent before the public search, so they stay on screen when it fails.
+        if (privateMatches.repos.isNotEmpty()) {
+            send(PaginatedDiscoveryRepositories(repos = privateMatches.repos, hasMore = false, nextPageIndex = page))
+        }
+
+        val searchQuery = buildGithubSearchQuery(query, language.queryValue)
+        val signedIn = isSignedIn()
+        var isComplete = privateMatches.isComplete
+        val result =
+            firstInstallablePage(page) { currentPage ->
+                currentCoroutineContext().ensureActive()
+                val githubPage = (currentPage - 1) / FALLBACK_STEPS_PER_PAGE + 1
+                val step = (currentPage - 1) % FALLBACK_STEPS_PER_PAGE
+                val pageKey = "$credentialGeneration:$searchQuery:${sortBy.name}:${sortOrder.name}:$githubPage"
+                // Only the first step asks GitHub, the next ones go on through the results it loaded.
+                val loaded = if (step == 0) null else loadedFallbackPage[pageKey]
+                val response =
+                    loaded
+                        ?: githubSearchPage(
+                            searchQuery = searchQuery,
+                            sortBy = sortBy,
+                            sortOrder = sortOrder,
+                            page = githubPage,
+                            perPage = PER_PAGE,
+                            signedIn = signedIn,
+                            userInitiated = page == 1 && currentPage == page,
+                        )
+                loadedFallbackPage.put(pageKey, response)
+                val checked =
+                    verifyBatch(
+                        items = response.items.drop(step * MAX_FALLBACK_CANDIDATES).take(MAX_FALLBACK_CANDIDATES),
+                        searchPlatform = platform,
+                        signedIn = signedIn,
+                        credentialGeneration = credentialGeneration,
+                    )
+                checked.failure?.let { failure ->
+                    // The same page comes next, so Retry asks for the missing answers instead of going past them.
+                    send(PaginatedDiscoveryRepositories(checked.repos, hasMore = true, nextPageIndex = currentPage))
+                    throw failure
+                }
+                isComplete = isComplete && checked.isComplete
+                PaginatedDiscoveryRepositories(
+                    repos = checked.repos,
+                    hasMore =
+                        response.items.isNotEmpty() &&
+                            currentPage * MAX_FALLBACK_CANDIDATES < minOf(response.totalCount, MAX_GITHUB_RESULTS),
+                    nextPageIndex = currentPage + 1,
+                    totalCount = response.totalCount,
+                )
+            }
+        val combined = result.prepend(privateMatches.repos)
+        if (isComplete && result.repos.isNotEmpty()) cacheManager.put(cacheKey, combined, SEARCH_RESULTS)
+        send(combined)
+    }
+
+    // Null means GitHub gave no answer, so the caller must not cache the page as complete.
+    private suspend fun findGithubCandidates(
+        searchQuery: String,
+        known: List<GithubRepoSummary>,
+        sortBy: SortBy,
+        sortOrder: SortOrder,
+        signedIn: Boolean,
+    ): List<GithubRepoNetworkModel>? {
+        if (isGithubSearchLimited()) return null
 
         return try {
-                val response =
-                httpClient
-                    .executeRequest<GithubRepoSearchResponse> {
-                        get("/search/repositories") {
-                            parameter("q", searchQuery)
-                            parameter("per_page", PER_PAGE)
-                            parameter("page", page)
-                            if (sort != null) {
-                                parameter("sort", sort)
-                                parameter("order", order)
-                            }
-                        }
-                    }.getOrNull() ?: return null
-
-            val total = response.totalCount
-            PaginatedDiscoveryRepositories(
-                repos = response.items.map { it.toSummary() },
-                hasMore = (page * PER_PAGE) < total && response.items.isNotEmpty(),
-                nextPageIndex = page + 1,
-                totalCount = total,
+            withTimeoutOrNull(GITHUB_HITS_TIMEOUT_MS) {
+                withContext(BackgroundRequest()) {
+                    githubSearchPage(
+                        searchQuery = searchQuery,
+                        sortBy = sortBy,
+                        sortOrder = sortOrder,
+                        page = 1,
+                        perPage = GITHUB_HITS_PAGE_SIZE,
+                        signedIn = signedIn,
+                        userInitiated = false,
                     )
                 }.items.installerCandidates(known, MAX_GITHUB_CHECKS)
             }
@@ -525,27 +565,216 @@ class SearchRepositoryImpl(
         }
     }
 
-    private fun buildSearchQuery(
-        userQuery: String,
-        language: ProgrammingLanguage,
-    ): String {
-        val clean = userQuery.trim()
-        val q =
-            if (clean.isBlank()) {
-                "stars:>100"
-            } else {
-                clean
-            }
-        val common = " fork:true"
+    private fun isGithubSearchLimited(): Boolean {
+        val info = rateLimitRepository?.getCurrentRateLimit()
+        return info?.resource == GITHUB_SEARCH_RESOURCE && info.isCurrentlyLimited()
+    }
 
-        val languageFilter =
-            if (language != ProgrammingLanguage.All && language.queryValue != null) {
-                " language:${language.queryValue}"
-            } else {
-                ""
+    @Suppress("LongParameterList")
+    private suspend fun githubSearchPage(
+        searchQuery: String,
+        sortBy: SortBy,
+        sortOrder: SortOrder,
+        page: Int,
+        perPage: Int,
+        signedIn: Boolean,
+        userInitiated: Boolean,
+    ): GithubRepoSearchResponse {
+        val sort = sortBy.toGithubSortParam()
+        return networkRunner
+            .runGithubResult(
+                owner = OWNER,
+                operationId = "search-github:$page",
+                source = NetworkSource.Search,
+                trafficClass = NetworkTrafficClass.InteractiveUi,
+                demand = TaskDemand.ForegroundNeeded,
+                userInitiated = userInitiated,
+                isSignedInOverride = signedIn,
+            ) {
+                httpClient.executeRequest<GithubRepoSearchResponse> {
+                    get("/search/repositories") {
+                        parameter("q", searchQuery)
+                        parameter("per_page", perPage)
+                        parameter("page", page)
+                        if (sort != null) {
+                            parameter("sort", sort)
+                            parameter("order", sortOrder.toGithubParam())
+                        }
+                    }
+                }
+            }.getOrElse { error ->
+                if (error is HttpStatusException && error.isRateLimitedResponse) {
+                    throw error.toRateLimitExceptionOrNull()!!
+                }
+                throw error
+            }
+    }
+
+    // A refused, failed or slow check skips only its own repo and leaves no entry, so it is asked again next time.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun verifyBatch(
+        items: List<GithubRepoNetworkModel>,
+        searchPlatform: DiscoveryPlatform,
+        signedIn: Boolean,
+        credentialGeneration: String,
+        viaBackend: Boolean = false,
+    ): CheckedRepos {
+        val semaphore = Semaphore(networkRunner.batchConcurrencyCap())
+        val checkTimeoutMs = if (viaBackend) BACKEND_CHECK_TIMEOUT_MS else PER_CHECK_TIMEOUT_MS
+
+        val checks =
+            coroutineScope {
+                items
+                    .map { repo ->
+                        async {
+                            try {
+                                val check =
+                                    semaphore.withPermit {
+                                        withTimeoutOrNull(checkTimeoutMs) {
+                                            checkRepoHasInstallersCached(
+                                                repo = repo,
+                                                targetPlatform = searchPlatform,
+                                                signedIn = signedIn,
+                                                credentialGeneration = credentialGeneration,
+                                                viaBackend = viaBackend,
+                                            )
+                                        }
+                                    }
+                                Result.success(check)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Result.failure<CachedReleaseCheck?>(e)
+                            }
+                        }
+                    }.awaitAll()
             }
 
-        return ("$q$common" + languageFilter).trim()
+        val answered = checks.mapNotNull { it.getOrNull() }
+        return CheckedRepos(
+            repos = answered.mapNotNull { it.summary },
+            isComplete = answered.size == items.size,
+            failure = checks.failureToReport(),
+        )
+    }
+
+    private suspend fun fetchReleases(
+        repo: GithubRepoNetworkModel,
+        signedIn: Boolean,
+        viaBackend: Boolean,
+    ): List<GithubReleaseNetworkModel> =
+        if (viaBackend) {
+            networkRunner
+                .runBackendResult(
+                    owner = OWNER,
+                    operationId = "search-verify-be:${repo.owner.login}/${repo.name}",
+                    source = NetworkSource.Search,
+                    trafficClass = NetworkTrafficClass.BatchScan,
+                    demand = TaskDemand.SpareCapacityOnly,
+                    hasNextHop = false,
+                ) {
+                    backendApiClient.getReleases(repo.owner.login, repo.name, perPage = RELEASES_PER_CHECK)
+                }.getOrThrow()
+                .map { release ->
+                    GithubReleaseNetworkModel(
+                        draft = release.draft,
+                        prerelease = release.prerelease,
+                        assets = release.assets.map { AssetNetworkModel(it.name) },
+                        publishedAt = release.publishedAt,
+                    )
+                }
+        } else {
+            networkRunner
+                .runGithubResult(
+                    owner = OWNER,
+                    operationId = "search-verify:${repo.owner.login}/${repo.name}",
+                    source = NetworkSource.Search,
+                    trafficClass = NetworkTrafficClass.BatchScan,
+                    demand = TaskDemand.SpareCapacityOnly,
+                    isSignedInOverride = signedIn,
+                ) {
+                    httpClient.executeRequest<List<GithubReleaseNetworkModel>> {
+                        get("/repos/${repo.owner.login}/${repo.name}/releases") {
+                            header("Accept", "application/vnd.github.v3+json")
+                            parameter("per_page", RELEASES_PER_CHECK)
+                        }
+                    }
+                }.getOrNullIfNotFound()
+                .orEmpty()
+        }
+
+    private suspend fun checkRepoHasInstallers(
+        repo: GithubRepoNetworkModel,
+        targetPlatform: DiscoveryPlatform,
+        signedIn: Boolean,
+        viaBackend: Boolean,
+    ): GithubRepoSummary? {
+        val stableRelease =
+            fetchReleases(repo, signedIn, viaBackend).firstOrNull {
+                it.draft != true && it.prerelease != true
+            }
+
+        if (stableRelease == null || stableRelease.assets.isEmpty()) {
+            return null
+        }
+
+        val assetNames = stableRelease.assets.map { it.name }
+        val hasRelevantAssets = assetNames.any { assetMatchesPlatform(it, targetPlatform) }
+        val hasWindowsPackage =
+            !hasRelevantAssets &&
+                viaBackend &&
+                getPlatform() == Platform.WINDOWS &&
+                mayHoldWindowsApp(assetNames, targetPlatform) &&
+                hasWindowsPackage(repo)
+
+        return if (hasRelevantAssets || hasWindowsPackage) {
+            val platforms = detectAvailablePlatforms(assetNames)
+            val summary = repo.toSummary()
+            summary.copy(
+                updatedAt = stableRelease.publishedAt ?: summary.updatedAt,
+                availablePlatforms = if (hasWindowsPackage) platforms + DiscoveryPlatform.Windows else platforms,
+            )
+        } else {
+            null
+        }
+    }
+
+    private suspend fun hasWindowsPackage(repo: GithubRepoNetworkModel): Boolean {
+        val answer =
+            networkRunner
+                .runBackendResult(
+                    owner = OWNER,
+                    operationId = "search-windows-zip:${repo.owner.login}/${repo.name}",
+                    source = NetworkSource.Search,
+                    trafficClass = NetworkTrafficClass.BatchScan,
+                    demand = TaskDemand.SpareCapacityOnly,
+                    hasNextHop = false,
+                ) {
+                    backendApiClient.getWindowsPackage(repo.owner.login, repo.name)
+                }.getOrThrow()
+        // Failing keeps a "not yet" out of releaseCheckCache, so the next search asks again.
+        check(answer.checked || answer.windowsPackage != null) { "The server is still opening the files" }
+        return answer.windowsPackage != null
+    }
+
+    private suspend fun checkRepoHasInstallersCached(
+        repo: GithubRepoNetworkModel,
+        targetPlatform: DiscoveryPlatform,
+        signedIn: Boolean,
+        credentialGeneration: String,
+        viaBackend: Boolean,
+    ): CachedReleaseCheck {
+        val key = releaseCheckKey(repo, targetPlatform, credentialGeneration, viaBackend)
+        val cached = cacheMutex.withLock { releaseCheckCache[key] }
+        if (cached != null && cached.isCurrent(cacheManager.now())) {
+            return cached
+        }
+
+        val result = CachedReleaseCheck(checkRepoHasInstallers(repo, targetPlatform, signedIn, viaBackend), cacheManager.now())
+        cacheMutex.withLock {
+            releaseCheckCache.put(key, result)
+        }
+        return result
     }
 
     // Not complete when a repo got no answer: such a page must not be cached. The failure is set when most repos got none.
@@ -573,9 +802,9 @@ class SearchRepositoryImpl(
                     userInitiated = page == 1,
                 ) {
                     backendApiClient.searchExplore(
-                    query = query,
-                    platform = platformSlug,
-                    page = page,
+                        query = query,
+                        platform = platformSlug,
+                        page = page,
                     )
                 }.getOrThrow()
 

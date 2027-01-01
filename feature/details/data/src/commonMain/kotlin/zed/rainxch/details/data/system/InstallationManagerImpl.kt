@@ -137,15 +137,15 @@ class InstallationManagerImpl(
         existing: InstalledApp,
         params: SaveInstalledAppParams,
     ): InstalledApp {
-            val fingerprint =
-                AssetVariant.fingerprintFromPickedAsset(
-                    pickedAssetName = params.assetName,
-                    siblingAssetCount = params.siblingAssetCount,
-                    releaseTag = params.releaseTag,
-                )
-            val serializedTokens = fingerprint?.tokens?.let(AssetVariant::serializeTokens)
-            val pickedIndex = params.pickedAssetIndex?.takeIf { it >= 0 }
-            val siblingCount = params.siblingAssetCount.takeIf { it > 0 }
+        val fingerprint =
+            AssetVariant.fingerprintFromPickedAsset(
+                pickedAssetName = params.assetName,
+                siblingAssetCount = params.siblingAssetCount,
+                releaseTag = params.releaseTag,
+            )
+        val serializedTokens = fingerprint?.tokens?.let(AssetVariant::serializeTokens)
+        val pickedIndex = params.pickedAssetIndex?.takeIf { it >= 0 }
+        val siblingCount = params.siblingAssetCount.takeIf { it > 0 }
         return applyPendingStage(existing, params).copy(
             signingFingerprint = params.apkInfo.signingFingerprint ?: existing.signingFingerprint,
             preferredAssetVariant = fingerprint?.variant ?: existing.preferredAssetVariant,
@@ -192,53 +192,53 @@ class InstallationManagerImpl(
                 releaseTag = params.releaseTag,
             )
         val base =
-                InstalledApp(
-                    packageName = apkInfo.packageName,
-                    repoId = repo.id,
-                    repoName = repo.name,
-                    repoOwner = repo.owner.login,
-                    repoOwnerAvatarUrl = repo.owner.avatarUrl,
-                    repoDescription = repo.description,
-                    primaryLanguage = repo.language,
-                    repoUrl = repo.htmlUrl,
-                    installedVersion = params.installedVersionTag ?: params.releaseTag,
-                    installedAssetName = params.assetName,
-                    installedAssetUrl = params.assetUrl,
-                    installedReleaseId = params.releaseId,
-                    installedAssetId = params.assetId,
-                    installedAssetDigest = params.assetDigest,
-                    installedReleasePublishedAt = params.releasePublishedAt,
-                    latestVersion = params.latestVersion,
-                    latestAssetName = null,
-                    latestAssetUrl = null,
-                    latestAssetSize = null,
-                    appName = apkInfo.appName,
-                    installSource = params.installSource,
+            InstalledApp(
+                packageName = apkInfo.packageName,
+                repoId = repo.id,
+                repoName = repo.name,
+                repoOwner = repo.owner.login,
+                repoOwnerAvatarUrl = repo.owner.avatarUrl,
+                repoDescription = repo.description,
+                primaryLanguage = repo.language,
+                repoUrl = repo.htmlUrl,
+                installedVersion = if (pending) "" else params.installedVersionTag ?: params.releaseTag,
+                installedAssetName = params.assetName.takeUnless { pending },
+                installedAssetUrl = params.assetUrl.takeUnless { pending },
+                installedReleaseId = params.releaseId.takeUnless { pending },
+                installedAssetId = params.assetId.takeUnless { pending },
+                installedAssetDigest = canonicalDigest.takeUnless { pending },
+                installedReleasePublishedAt = params.releasePublishedAt.takeUnless { pending },
+                latestVersion = params.latestVersion,
+                latestAssetName = null,
+                latestAssetUrl = null,
+                latestAssetSize = null,
+                appName = apkInfo.appName,
+                installSource = params.installSource,
                 installedAt = now,
                 lastCheckedAt = 0L,
                 lastUpdatedAt = now,
-                    isUpdateAvailable = params.initialUpdateAvailable,
-                    updateCheckEnabled = true,
-                    releaseNotes = "",
-                    systemArchitecture = installer.detectSystemArchitecture().name,
-                    fileExtension = params.assetName.substringAfterLast('.', ""),
+                isUpdateAvailable = params.initialUpdateAvailable,
+                updateCheckEnabled = true,
+                releaseNotes = "",
+                systemArchitecture = installer.detectSystemArchitecture().name,
+                fileExtension = params.assetName.substringAfterLast('.', ""),
                 isPendingInstall = pending,
                 boundAt = if (pending) null else boundAt,
                 installedVersionName = apkInfo.versionName.takeUnless { pending },
                 installedVersionCode = if (pending) 0L else apkInfo.versionCode,
-                    latestVersionName = null,
-                    latestVersionCode = null,
+                latestVersionName = null,
+                latestVersionCode = null,
                 signingFingerprint = apkInfo.signingFingerprint ?: existing?.signingFingerprint,
-                    preferredAssetVariant = fingerprint?.variant,
+                preferredAssetVariant = fingerprint?.variant,
                 preferredAssetTokens = fingerprint?.tokens?.let(AssetVariant::serializeTokens),
-                    assetGlobPattern = fingerprint?.glob,
+                assetGlobPattern = fingerprint?.glob,
                 pickedAssetIndex = params.pickedAssetIndex?.takeIf { it >= 0 },
                 pickedAssetSiblingCount = params.siblingAssetCount.takeIf { it > 0 },
-                    includePreReleases = defaultIncludePreReleases,
-                    sourceHost = params.sourceHost,
-                )
+                includePreReleases = defaultIncludePreReleases,
+                sourceHost = params.sourceHost,
+            )
         return if (pending) applyPendingStage(base, params) else base
-        }
+    }
 
     override suspend fun updateInstalledAppVersion(params: UpdateInstalledAppParams) {
         val resolvedDigest =
@@ -269,7 +269,7 @@ class InstallationManagerImpl(
             throw e
         } catch (_: Exception) {
             null
-}
+        }
 
     @Suppress("TooGenericExceptionCaught")
     private suspend fun resolveDigestForParams(
