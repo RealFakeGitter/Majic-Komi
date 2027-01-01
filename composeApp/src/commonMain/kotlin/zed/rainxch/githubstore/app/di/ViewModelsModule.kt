@@ -68,6 +68,7 @@ val viewModelsModule =
                 installationManager = get(),
                 attestationVerifier = get(),
                 downloadOrchestrator = get(),
+                downloader = get(),
                 externalImportRepository = get(),
                 apkInspector = get(),
                 userSessionRepository = get(),

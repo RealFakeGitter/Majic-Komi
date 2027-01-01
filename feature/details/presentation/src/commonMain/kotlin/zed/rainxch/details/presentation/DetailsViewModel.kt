@@ -98,6 +98,7 @@ import zed.rainxch.core.domain.system.InstallOutcome
 import zed.rainxch.core.domain.system.InstallPolicy
 import zed.rainxch.core.domain.system.Installer
 import zed.rainxch.core.domain.system.OrchestratedDownload
+import zed.rainxch.core.domain.network.Downloader
 import zed.rainxch.core.domain.system.PackageMonitor
 import zed.rainxch.core.domain.system.installFailureReason
 import zed.rainxch.core.domain.system.phase
@@ -191,6 +192,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock.System
+import kotlin.time.ExperimentalTime
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import zed.rainxch.core.domain.system.DownloadStage as OrchestratorStage
@@ -222,6 +224,7 @@ class DetailsViewModel(
     private val installationManager: InstallationManager,
     private val attestationVerifier: AttestationVerifier,
     private val downloadOrchestrator: DownloadOrchestrator,
+    private val downloader: Downloader,
     private val externalImportRepository: ExternalImportRepository,
     private val apkInspector: ApkInspector,
     private val systemInstallSerializer: zed.rainxch.core.domain.system.SystemInstallSerializer,
@@ -261,6 +264,7 @@ class DetailsViewModel(
         installationManager: InstallationManager,
         attestationVerifier: AttestationVerifier,
         downloadOrchestrator: DownloadOrchestrator,
+        downloader: Downloader,
         externalImportRepository: ExternalImportRepository,
         apkInspector: ApkInspector,
         systemInstallSerializer: zed.rainxch.core.domain.system.SystemInstallSerializer,
@@ -297,6 +301,7 @@ class DetailsViewModel(
         installationManager = installationManager,
         attestationVerifier = attestationVerifier,
         downloadOrchestrator = downloadOrchestrator,
+        downloader = downloader,
         externalImportRepository = externalImportRepository,
         apkInspector = apkInspector,
         systemInstallSerializer = systemInstallSerializer,
