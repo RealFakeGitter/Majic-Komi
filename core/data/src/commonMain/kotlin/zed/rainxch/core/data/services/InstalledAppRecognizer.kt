@@ -882,8 +882,12 @@ class InstalledAppRecognizer(
         app: DeviceApp,
         now: Long,
     ) {
-        runCatching {
+        try {
             ksafe.safePut(attemptKey(app.packageName), "${app.versionCode}:$now")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Recognition retry bookkeeping must never fail the scan.
         }
     }
 
