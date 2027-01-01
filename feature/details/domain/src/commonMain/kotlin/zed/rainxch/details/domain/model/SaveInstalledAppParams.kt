@@ -3,6 +3,7 @@ package zed.rainxch.details.domain.model
 import zed.rainxch.core.domain.model.account.github.GithubRepoSummary
 import zed.rainxch.core.domain.model.apk.ApkPackageInfo
 import zed.rainxch.core.domain.model.installation.InstallSource
+import kotlin.time.Clock
 
 data class SaveInstalledAppParams(
     val repo: GithubRepoSummary,
@@ -20,9 +21,11 @@ data class SaveInstalledAppParams(
     val siblingAssetCount: Int,
     val pickedAssetIndex: Int?,
     val pendingInstallFilePath: String? = null,
+    val startedAt: Long = Clock.System.now().toEpochMilliseconds(),
     val sourceHost: String? = null,
     val installSource: InstallSource = InstallSource.THIS_APP,
     val installedVersionTag: String? = null,
     val latestVersion: String? = null,
     val initialUpdateAvailable: Boolean = false,
+    val downloadedFilePath: String? = pendingInstallFilePath,
 )

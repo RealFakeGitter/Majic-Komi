@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -33,6 +34,7 @@ import zed.rainxch.core.presentation.components.text.KomiTextRole
 import zed.rainxch.core.presentation.locals.LocalPersonality
 import zed.rainxch.details.presentation.DetailsAction
 import zed.rainxch.details.presentation.DetailsState
+import zed.rainxch.details.presentation.SectionsLoadPhase
 import zed.rainxch.details.presentation.components.AppHeader
 import zed.rainxch.details.presentation.components.ExternalInstallBanner
 import zed.rainxch.details.presentation.components.InspectApkButton
@@ -47,6 +49,8 @@ import zed.rainxch.details.presentation.model.DownloadStage
 import zed.rainxch.githubstore.core.presentation.res.Res
 import zed.rainxch.githubstore.core.presentation.res.go_to_version
 import zed.rainxch.githubstore.core.presentation.res.newer_releases_no_build_for_device
+
+private val InstallSlotHeight = 56.dp
 
 fun LazyListScope.header(
     state: DetailsState,
@@ -116,6 +120,8 @@ fun LazyListScope.header(
     val releasesStatus: ReleasesStatus? =
         when {
             state.repository == null -> null
+            state.sectionsLoad.phase != SectionsLoadPhase.Loaded -> null
+            state.areSectionsPending -> null
             state.releasesLoadFailed -> ReleasesStatus.FAILED
             state.isRetryingReleases -> ReleasesStatus.RETRYING
             !state.isLoading && state.allReleases.isEmpty() -> ReleasesStatus.EMPTY
@@ -202,6 +208,14 @@ fun LazyListScope.header(
         }
 
         item {
+            val reserveInstallSlot =
+                (state.isLoading || state.areSectionsPending) &&
+                    state.selectedRelease == null &&
+                    state.sectionsLoad.phase != SectionsLoadPhase.Deferred &&
+                    state.sectionsLoad.phase != SectionsLoadPhase.Failed
+            if (reserveInstallSlot) {
+                Box(modifier = Modifier.fillMaxWidth().height(InstallSlotHeight))
+            } else {
             val canInspectApk = state.installedApp?.isReallyInstalled() == true
 
             val coachmarkActive =
@@ -239,6 +253,7 @@ fun LazyListScope.header(
                     }
                 }
             }
+        }
         }
 
         val deviceBuildTarget = state.deviceBuildTarget

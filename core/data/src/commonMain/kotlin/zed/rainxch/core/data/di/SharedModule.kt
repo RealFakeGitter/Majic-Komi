@@ -9,6 +9,7 @@ import org.koin.dsl.module
 import zed.rainxch.core.data.cache.CacheManager
 import zed.rainxch.core.data.data_source.TokenStore
 import zed.rainxch.core.data.data_source.impl.DefaultTokenStore
+import zed.rainxch.core.data.di.registerScheduling
 import zed.rainxch.core.data.download.AssetSourceRefetcher
 import zed.rainxch.core.data.download.DefaultAssetSourceRefetcher
 import zed.rainxch.core.data.download.MultiSourceDownloaderImpl
@@ -29,6 +30,7 @@ import zed.rainxch.core.data.mirror.MirrorRepositoryImpl
 import zed.rainxch.core.data.network.BackendApiClient
 import zed.rainxch.core.data.network.BackendExternalMatchApi
 import zed.rainxch.core.data.network.BackendReviewsApi
+import zed.rainxch.core.data.network.DiscoveryAuxClientProvider
 import zed.rainxch.core.data.network.DiscoveryClientProvider
 import zed.rainxch.core.data.network.ExternalMatchApi
 import zed.rainxch.core.data.network.ExternalMatchApiSelector
@@ -38,6 +40,7 @@ import zed.rainxch.core.data.network.MirrorApiClient
 import zed.rainxch.core.data.network.MockExternalMatchApi
 import zed.rainxch.core.data.network.ProxyManager
 import zed.rainxch.core.data.network.ProxyTesterImpl
+import zed.rainxch.core.data.network.StreamDigestVerifier
 import zed.rainxch.core.data.network.TranslationClientProvider
 import zed.rainxch.core.data.repository.AnnouncementsCacheStoreImpl
 import zed.rainxch.core.data.repository.AnnouncementsRepositoryImpl
@@ -47,7 +50,6 @@ import zed.rainxch.core.data.repository.ExternalImportRepositoryImpl
 import zed.rainxch.core.data.repository.FavouritesRepositoryImpl
 import zed.rainxch.core.data.repository.HiddenReposRepositoryImpl
 import zed.rainxch.core.data.repository.HostTokenRepositoryImpl
-import zed.rainxch.core.data.repository.InstalledAppsRepositoryImpl
 import zed.rainxch.core.data.repository.ProxyRepositoryImpl
 import zed.rainxch.core.data.repository.RateLimitRepositoryImpl
 import zed.rainxch.core.data.repository.ReviewsRepositoryImpl
@@ -55,6 +57,7 @@ import zed.rainxch.core.data.repository.SeenReposRepositoryImpl
 import zed.rainxch.core.data.repository.StarredRepositoryImpl
 import zed.rainxch.core.data.repository.TweaksRepositoryImpl
 import zed.rainxch.core.data.repository.UserSessionRepositoryImpl
+import zed.rainxch.core.data.scheduling.NetworkGateway
 import zed.rainxch.core.data.services.BuildKonfigAppVersionInfo
 import zed.rainxch.core.data.services.DefaultDownloadOrchestrator
 import zed.rainxch.core.data.services.DefaultSystemInstallSerializer
@@ -63,6 +66,7 @@ import zed.rainxch.core.domain.getPlatform
 import zed.rainxch.core.domain.logging.KomiStoreLogger
 import zed.rainxch.core.domain.model.settings.ProxyScope
 import zed.rainxch.core.domain.model.system.Platform
+import zed.rainxch.core.domain.network.DigestVerifier
 import zed.rainxch.core.domain.network.MirrorLatencyProbe
 import zed.rainxch.core.domain.network.ProxyTester
 import zed.rainxch.core.domain.repository.AnnouncementsCacheStore
@@ -73,7 +77,6 @@ import zed.rainxch.core.domain.repository.ExternalImportRepository
 import zed.rainxch.core.domain.repository.FavouritesRepository
 import zed.rainxch.core.domain.repository.HiddenReposRepository
 import zed.rainxch.core.domain.repository.HostTokenRepository
-import zed.rainxch.core.domain.repository.InstalledAppsRepository
 import zed.rainxch.core.domain.repository.MirrorRepository
 import zed.rainxch.core.domain.repository.ProxyRepository
 import zed.rainxch.core.domain.repository.RateLimitRepository
@@ -83,10 +86,14 @@ import zed.rainxch.core.domain.repository.StarredRepository
 import zed.rainxch.core.domain.repository.TweaksRepository
 import zed.rainxch.core.domain.repository.UserSessionRepository
 import zed.rainxch.core.domain.system.AppVersionInfo
+import zed.rainxch.core.domain.system.DatabaseRecoverySource
 import zed.rainxch.core.domain.system.DownloadOrchestrator
 import zed.rainxch.core.domain.system.ExternalAppScanner
 import zed.rainxch.core.domain.system.InstalledRepoMatcher
+import zed.rainxch.core.domain.system.FileLocationsProvider
 import zed.rainxch.core.domain.system.MultiSourceDownloader
+import zed.rainxch.core.domain.system.PackageMonitor
+import zed.rainxch.core.domain.system.SystemInstallReconciler
 import zed.rainxch.core.domain.system.SystemInstallSerializer
 import zed.rainxch.core.domain.use_cases.SyncInstalledAppsUseCase
 
@@ -110,6 +117,7 @@ val coreModule =
                 cacheManager = get(),
                 httpClientProvider = { get<GitHubClientProvider>().client },
                 logger = get(),
+                gateway = get(),
             )
         }
 
@@ -132,20 +140,12 @@ val coreModule =
                 logger = get(),
                 fileLocationsProvider = get(),
                 cacheManager = get(),
-            )
-        }
-
-        single<InstalledAppsRepository> {
-            InstalledAppsRepositoryImpl(
-                database = get(),
                 installedAppsDao = get(),
-                historyDao = get(),
-                installer = get(),
-                clientProvider = get(),
-                backendApiClient = get(),
-                forgejoClientRegistry = get(),
-                packageMonitor = get(),
-                digestVerifier = get(),
+                downloadOrchestrator = get(),
+                fileKeyLock = get(),
+                customFolderDownloads = get(),
+                filesInUse = getOrNull(),
+                isLibraryTemporary = { get<DatabaseRecoverySource>().isTemporarySession },
             )
         }
 
@@ -166,6 +166,8 @@ val coreModule =
 
         single<InstalledRepoMatcher> { get<InstalledAppRecognizer>() }
 
+        registerScheduling()
+
         single<StarredRepository> {
             StarredRepositoryImpl(
                 installedAppsDao = get(),
@@ -173,6 +175,10 @@ val coreModule =
                 platform = get(),
                 clientProvider = get(),
                 backendApiClient = get(),
+                gateway = get(),
+                tokenStore = get(),
+                validationScope = get(),
+                ksafe = get(qualifier = named("prefs")),
             )
         }
 
@@ -180,6 +186,7 @@ val coreModule =
             TweaksRepositoryImpl(
                 ksafe = get(qualifier = named("prefs")),
                 legacyDataStore = get(),
+                fileLocationsProvider = get(),
             )
         }
 
@@ -191,6 +198,7 @@ val coreModule =
             AnnouncementsCacheStoreImpl(
                 ksafe = get(qualifier = named("announcements_cache")),
                 legacyDataStore = get(qualifier = named("announcements")),
+                appScope = get(),
             )
         }
 
@@ -201,6 +209,7 @@ val coreModule =
                 cacheStore = get(),
                 localizationManager = get(),
                 appVersionInfo = get(),
+                gateway = get(),
             )
         }
 
@@ -212,7 +221,8 @@ val coreModule =
 
         single<MirrorLatencyProbe> {
             MirrorLatencyProbeImpl(
-                clientProvider = get(),
+                clientProvider = { get<DiscoveryAuxClientProvider>().client },
+                gateway = get(),
             )
         }
 
@@ -224,12 +234,20 @@ val coreModule =
                     apiClient = get(),
                     latencyProbe = get(),
                     appScope = get(),
+                    gateway = get(),
+                    monotonicClock = get(),
                 )
-            ProxyManager.startMirrorCollector(
+            ProxyManager.bootstrapMirror(
                 repository = repo,
                 scope = get(),
             )
             repo
+        }
+
+        // Cold-start mirror bootstrap: eagerly resolve the repository (local KSafe cache only;
+        // no catalog refresh or latency probing) so the collector runs without opening UI.
+        single(qualifier = named("mirror-collector-bootstrap"), createdAtStart = true) {
+            get<MirrorRepository>()
         }
 
         single<SeenReposRepository> {
@@ -257,7 +275,9 @@ val coreModule =
         }
 
         single<ProxyTester> {
-            ProxyTesterImpl()
+            ProxyTesterImpl(
+                localNetworkAccessGate = get(),
+            )
         }
 
         single<SyncInstalledAppsUseCase> {
@@ -271,7 +291,7 @@ val coreModule =
 
         single<CacheManager> {
             CacheManager(
-                cacheDao = get(),
+                cacheDaoProvider = { get() },
                 appScope = get(),
             )
         }
@@ -287,7 +307,7 @@ val coreModule =
 
         single { BackendReviewsApi(get()) }
 
-        single<ReviewsRepository> { ReviewsRepositoryImpl(get()) }
+        single<ReviewsRepository> { ReviewsRepositoryImpl(get(), gateway = get()) }
 
         single { MockExternalMatchApi() }
 
@@ -313,12 +333,18 @@ val coreModule =
                 forgejoClientRegistry = get(),
                 tweaksRepository = get(),
                 starredRepository = get(),
+                gateway = get(),
+                appScope = get(),
+                reporter = get(),
             )
         }
 
         single<MultiSourceDownloader> {
             MultiSourceDownloaderImpl(
                 downloader = get(),
+                gateway = get(),
+                diagnosticReporter = get(),
+                mirrorRepository = get(),
             )
         }
 
@@ -326,10 +352,14 @@ val coreModule =
             DefaultAssetSourceRefetcher(
                 clientProvider = get(),
                 logger = get(),
+                gateway = get(),
+                tokenStore = get(),
+                backendApiClient = get(),
+                forgejoClientRegistry = get(),
             )
         }
 
-        single<DownloadOrchestrator> {
+        single {
             DefaultDownloadOrchestrator(
                 downloader = get(),
                 multiSourceDownloader = get(),
@@ -341,12 +371,29 @@ val coreModule =
                 appScope = get(),
                 systemInstallSerializer = get(),
                 tokenStore = get(),
+                targetResolver = getOrNull(),
+                packageMonitor = get<PackageMonitor>(),
+                diagnosticReporter = get(),
+                filesInUse = getOrNull(),
+                tweaksRepository = get(),
             )
+        }
+
+        single<DownloadOrchestrator> {
+            get<DefaultDownloadOrchestrator>()
+        }
+
+        single<SystemInstallReconciler> {
+            get<DefaultDownloadOrchestrator>()
         }
 
         single<SystemInstallSerializer> {
             DefaultSystemInstallSerializer()
         }
+
+        single<DigestVerifier> {
+            StreamDigestVerifier
+    }
     }
 
 val networkModule =
@@ -381,7 +428,8 @@ val networkModule =
         single<HostTokenRepository> {
             HostTokenRepositoryImpl(
                 ksafe = get(qualifier = named("tokens")),
-                clientProvider = get(),
+                httpClientProvider = { get<DiscoveryAuxClientProvider>().client },
+                gatewayProvider = { get<NetworkGateway>() },
             )
         }
 

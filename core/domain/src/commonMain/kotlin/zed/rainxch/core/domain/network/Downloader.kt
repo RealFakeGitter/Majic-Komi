@@ -17,6 +17,14 @@ interface Downloader {
         identity: AssetIdentity? = null,
     ): Flow<DownloadProgress>
 
+    fun download(
+        url: String,
+        suggestedFileName: String?,
+        bypassMirror: Boolean,
+        identity: AssetIdentity?,
+        targetDirSnapshot: String?,
+    ): Flow<DownloadProgress> = download(url, suggestedFileName, bypassMirror, identity)
+
     suspend fun saveToFile(
         url: String,
         suggestedFileName: String? = null,
@@ -26,6 +34,11 @@ interface Downloader {
 
     suspend fun deleteDownloadedFile(fileName: String): Boolean = false
 
+    suspend fun getDownloadedFilePath(
+        fileName: String,
+        targetDirSnapshot: String?,
+    ): String? = getDownloadedFilePath(fileName)
+
     suspend fun moveToArchivesDir(
         filePath: String,
         originalName: String,
@@ -34,6 +47,11 @@ interface Downloader {
     suspend fun cancelDownload(fileName: String): Boolean
 
     suspend fun discardPartial(fileName: String): Boolean
+
+    suspend fun discardPartial(
+        fileName: String,
+        targetDirSnapshot: String?,
+    ): Boolean = discardPartial(fileName)
 
     suspend fun reclaimOrphanedPartials(claimedNames: Set<String>): Int
 }

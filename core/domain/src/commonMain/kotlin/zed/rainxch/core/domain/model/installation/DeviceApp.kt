@@ -9,4 +9,5 @@ data class DeviceApp(
     val installerPackageName: String? = null,
     val originatingPackageName: String? = null,
     val isUpdatedSystemApp: Boolean = false,
+    val isArchived: Boolean = false,
 )
