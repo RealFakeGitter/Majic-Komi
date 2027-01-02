@@ -126,7 +126,7 @@ import kotlin.time.Duration.Companion.milliseconds
 fun DetailsRoot(
     onNavigateBack: () -> Unit,
     onNavigateToDeveloperProfile: (username: String) -> Unit,
-    onOpenRepositoryInApp: (repoId: Long) -> Unit,
+    onOpenRepositoryInApp: (owner: String, repo: String) -> Unit,
     onNavigateToAbout: (repoId: Long, owner: String, repo: String, sourceHost: String?, translateTo: String?) -> Unit,
     onNavigateToWhatsNew: (repoId: Long, owner: String, repo: String, sourceHost: String?) -> Unit,
     onNavigateToIssues: (owner: String, repo: String) -> Unit,
@@ -154,7 +154,7 @@ fun DetailsRoot(
     ObserveAsEvents(viewModel.events) { event ->
         when (event) {
             is DetailsEvent.OnOpenRepositoryInApp -> {
-                onOpenRepositoryInApp(event.repositoryId)
+                onOpenRepositoryInApp(event.owner, event.repo)
             }
 
             is DetailsEvent.OnMessage -> {
@@ -945,26 +945,24 @@ private fun buildInstalledAppActionItems(
     onAction: (DetailsAction) -> Unit,
 ): List<KomiActionRowItem> =
     buildList {
-        val preReleaseLabel = stringResource(Res.string.pre_release_badge)
-        val preReleaseOnLabel = stringResource(Res.string.apps_menu_item_active, preReleaseLabel)
         add(
             KomiActionRowItem(
                 icon = Icons.Default.Science,
-                title = if (installedApp.includePreReleases) preReleaseOnLabel else preReleaseLabel,
+                title = stringResource(Res.string.pre_release_badge),
                 onClick = { onAction(DetailsAction.ToggleIncludeBetas) },
+                checked = installedApp.includePreReleases,
             ),
         )
         val isRollingSlot =
             VersionCoordinate.classify(installedApp.installedVersion).isMutableRollingSlot ||
                 installedApp.latestVersion?.let { VersionCoordinate.classify(it).isMutableRollingSlot } == true
         if (!isRollingSlot) {
-            val detectLabel = stringResource(Res.string.apps_detect_rebuilds_in_release)
-            val detectOnLabel = stringResource(Res.string.apps_menu_item_active, detectLabel)
             add(
                 KomiActionRowItem(
                     icon = Icons.Rounded.Refresh,
-                    title = if (installedApp.detectAssetRebuildsInRelease) detectOnLabel else detectLabel,
+                    title = stringResource(Res.string.apps_detect_rebuilds_in_release),
                     onClick = { onAction(DetailsAction.ToggleDetectAssetRebuilds) },
+                    checked = installedApp.detectAssetRebuildsInRelease,
                 ),
             )
         }

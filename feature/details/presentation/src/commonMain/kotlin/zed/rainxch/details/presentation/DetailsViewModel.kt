@@ -2146,7 +2146,7 @@ class DetailsViewModel(
                     filePath = filePath,
                     onOpenInstaller = {
                         sceneScope.launch {
-                            _events.send(DetailsEvent.OnOpenRepositoryInApp(APP_MANAGER_REPO_ID))
+                            _events.send(DetailsEvent.OnOpenRepositoryInApp(owner = "MuntashirAkon", repo = "AppManager"))
                         }
                     },
                 )
@@ -2365,7 +2365,7 @@ class DetailsViewModel(
                 onOpenInstaller = {
                     sceneScope.launch {
                         _events.send(
-                            DetailsEvent.OnOpenRepositoryInApp(OBTAINIUM_REPO_ID),
+                            DetailsEvent.OnOpenRepositoryInApp(owner = "ImranR98", repo = "Obtainium"),
                         )
                     }
                 },
@@ -5717,8 +5717,6 @@ class DetailsViewModel(
     }
 
     private companion object {
-        const val OBTAINIUM_REPO_ID: Long = 523534328
-        const val APP_MANAGER_REPO_ID: Long = 268006778
         const val STALLED_STABLE_THRESHOLD_DAYS = 180
         const val PREVIEW_REVIEW_COUNT = 3
 
